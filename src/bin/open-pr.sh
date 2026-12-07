@@ -2061,17 +2061,20 @@ cmd_stacks() {
 }
 
 # ---------------------------------------------------------------- push ----
-# The repository the PR's branch lives in, `owner/repo`: the base repository, or a fork. Empty when
-# the vendor no longer knows it (a deleted fork).
+# The repository the PR's branch lives in, `owner/repo`: the base repository as the target names it
+# (the vendor's own name of a renamed repo would miss the remote it was matched by), or a fork.
+# Empty when the vendor no longer knows it (a deleted fork).
 pr_head_repo() {
     case "$V" in
-        github) gh api "repos/$OWNER/$REPO/pulls/$N" | jq -r '.head.repo.full_name // ""' ;;
+        github) gh api "repos/$OWNER/$REPO/pulls/$N" \
+                    | jq -r --arg base "$OWNER/$REPO" 'if .head.repo.id != null and .head.repo.id == .base.repo.id then $base else .head.repo.full_name // "" end' ;;
         gitlab)
             src=$(gl_mr_cached "$N" | jq -r 'if .source_project_id == .target_project_id then "" else .source_project_id // "" end') || return 1
             if [ -z "$src" ]; then printf '%s/%s\n' "$OWNER" "$REPO"
             else glab api "projects/$src" | jq -r '.path_with_namespace // ""'; fi ;;
         bitbucket)
-            bb_curl "$BB_API/pullrequests/$N?fields=source.repository.full_name" | jq -r '.source.repository.full_name // ""' ;;
+            bb_curl "$BB_API/pullrequests/$N?fields=source.repository.full_name,source.repository.uuid,destination.repository.uuid" \
+                | jq -r --arg base "$OWNER/$REPO" 'if .source.repository.uuid != null and .source.repository.uuid == .destination.repository.uuid then $base else .source.repository.full_name // "" end' ;;
     esac
 }
 
@@ -2090,6 +2093,7 @@ cmd_push() {
     fi
     HR=$(pr_head_repo) || HR=""
     [ -n "$HR" ] || die 1 "open-pr.sh push: could not read which repository PR #$N's branch lives in (a deleted fork has none) — surface this to the user as printed."
+    check_ident '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$' "$HR"
     REMOTE=$(find_remote "$D" "$HOST" "$HR" push)
     git -C "$D" push "$REMOTE" "HEAD:$BRANCH" \
         || die 1 "push to remote '$REMOTE' ($(git -C "$D" remote get-url --push "$REMOTE" 2>/dev/null)) failed — surface this to the user as printed; the plugin never works around credentials or forces."

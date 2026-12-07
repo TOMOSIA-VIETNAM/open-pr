@@ -2119,7 +2119,8 @@ def test_push_targets_the_remote_matching_the_pr_host(fixture_repo, shims):
     gh_mirror = mirror("github.com/o/r")
     git("-C", str(clone), "remote", "set-url", "origin", "git@bitbucket.org:other/elsewhere.git")
     git("-C", str(clone), "remote", "add", "gh", str(gh_mirror))
-    serve(shims, "gh", [("pulls/5", {"head": {"repo": {"full_name": "o/r"}}})])
+    # the vendor's own name of a renamed repository: a same-repo PR still pushes where the target points
+    serve(shims, "gh", [("pulls/5", {"head": {"repo": {"id": 1, "full_name": "o/renamed"}}, "base": {"repo": {"id": 1}}})])
     r = run("push", "--vendor", "github", "--owner", "o", "--repo", "r", "--pr", "5",
             "--host", "github.com", "--branch", "feature", "--dir", str(clone),
             env_extra=env_for(shims), check=True)
@@ -2139,9 +2140,10 @@ def test_push_targets_the_remote_matching_the_pr_host(fixture_repo, shims):
 
 
 @pytest.mark.parametrize("vendor,route,answer,host", [
-    ("github", "pulls/5", {"head": {"repo": {"full_name": "me/r"}}}, "github.com"),
+    ("github", "pulls/5", {"head": {"repo": {"id": 2, "full_name": "me/r"}}, "base": {"repo": {"id": 1}}}, "github.com"),
     ("gitlab", "merge_requests/5", {"source_project_id": 2, "target_project_id": 1}, "gitlab.example.co.jp"),
-    ("bitbucket", "pullrequests/5", {"source": {"repository": {"full_name": "me/r"}}}, "bitbucket.org"),
+    ("bitbucket", "pullrequests/5", {"source": {"repository": {"full_name": "me/r", "uuid": "{2}"}},
+                                      "destination": {"repository": {"uuid": "{1}"}}}, "bitbucket.org"),
 ])
 def test_push_of_a_fork_pr_goes_to_the_forks_push_url(fixture_repo, shims, vendor, route, answer, host):
     """A fork PR's branch lives in the fork, not the base repository the PR URL names; and the
@@ -2161,7 +2163,8 @@ def test_push_of_a_fork_pr_goes_to_the_forks_push_url(fixture_repo, shims, vendo
     before = tip(base)
     run(*args, env_extra=env_for(shims), check=True)
     assert (tip(fork), tip(base)) == (new, before), "the fix must land on the fork's branch alone"
-    gone_answer = {"github": {"head": {"repo": None}}, "bitbucket": {"source": {"repository": None}},
+    gone_answer = {"github": {"head": {"repo": None}, "base": {"repo": {"id": 1}}},
+                   "bitbucket": {"source": {"repository": None}, "destination": {"repository": {"uuid": "{1}"}}},
                    "gitlab": answer}[vendor]
     serve(shims, cli, [(route, gone_answer), ("projects/2", {"message": "404 Project Not Found"})])
     gone = run(*args, env_extra=env_for(shims))
