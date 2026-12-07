@@ -210,9 +210,10 @@ midway) — conclusions only. Also FORBIDDEN: repeating a `comments[]` finding
 or its Fix, already inline at its diff line; say ONLY what is NOT in LINE. A closing summary ("No new
 issues found in this round of changes.") → **bold**, same tier as **LGTM 🌟**.
 
-Every body anchors itself to `<range>` and MUST convey that the changes across it were reviewed —
-`A...B` = the commits from A to B (vi: "… đã được review từ lượt commit `<range>`"), never one commit;
-a lone commit link = the whole PR at that commit. 2 forms:
+Every body anchors itself to `<range>` — the link EXACTLY ONCE, never its text repeated beside it —
+and MUST convey that the changes across it were reviewed: `A...B` = the commits from A to B (vi:
+"Toàn bộ thay đổi đã được review từ lượt commit <range>."), never one commit; a lone commit link =
+the whole PR at that commit. 2 forms:
 **prose** (the full structure below) → a real sentence, not a translated fragment; **bare anchor** →
 `(commit <range>)`, language-neutral already — FORBIDDEN: an English connective like "as of" inside it.
 
@@ -230,9 +231,8 @@ Anything else — ≥1 FILE finding || ≥1 overview-exclusive item — → the 
 ```
 ### 🤖【AI REVIEW】Overview
 Open with a bare thanks + 🙏, ITSELF IN THE OUTPUT LANGUAGE like all prose here (no embellishment like
-"for submitting this PR"/"for the effort"), then state that the changes across `<range>` were
-reviewed (per above), then 1 sentence of reply instructions, addressing the reader as "you",
-then the title/prefix note if any. Assessment prose is OPTIONAL, ≤3 sentences, 1 conclusion per sentence
+"for submitting this PR"/"for the effort"), then the anchor sentence (per above), then 1 sentence of
+reply instructions, addressing the reader as "you", then the title/prefix note if any. Assessment prose is OPTIONAL, ≤3 sentences, 1 conclusion per sentence
 — never one multi-clause sentence: include it ONLY to carry a conclusion no finding below does. Nothing such ⇒ stop at the title/prefix note.
 
 #### 🔴 MUST FIX
