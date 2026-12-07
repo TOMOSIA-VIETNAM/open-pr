@@ -3281,6 +3281,33 @@ def test_checkout_times_out_on_a_held_lock_and_reclaims_a_dead_one(two_pr_repo):
     assert not lock.exists()
 
 
+# uutils mkdir (Ubuntu 26.04's /usr/bin/mkdir) can report success to two concurrent callers of one
+# path; this one does it every time: an existing directory reads as created.
+NONEXCLUSIVE_MKDIR = """[ -x /bin/mkdir ] && m=/bin/mkdir || m=/usr/bin/mkdir
+"$m" "$@" 2>/dev/null && exit 0
+for a in "$@"; do case "$a" in -*) ;; *) [ -d "$a" ] || exit 1 ;; esac; done
+"""
+
+
+@pytest.fixture
+def nonexclusive_mkdir(tmp_path):
+    d = tmp_path / "mkdirbin"
+    d.mkdir()
+    make_shim(d, "mkdir", NONEXCLUSIVE_MKDIR)
+    return {"PATH": f"{d}{os.pathsep}{os.environ['PATH']}"}
+
+
+def test_checkout_waits_on_a_held_lock_even_where_mkdir_is_not_exclusive(two_pr_repo, nonexclusive_mkdir):
+    clone = two_pr_repo["clone"]
+    lock = clone / ".git" / "open-pr-checkout.lock"
+    lock.mkdir()
+    (lock / "pid").write_text(f"{os.getpid()}\n")   # a live holder
+    r = run(*checkout_cmd(clone, "5", two_pr_repo["head"], "--lock-timeout", "1"), cwd=two_pr_repo["tmp"],
+            env_extra=nonexclusive_mkdir)
+    assert r.returncode == 1 and "still holds" in r.stderr, "a second holder took the lock"
+    assert (lock / "pid").read_text() == f"{os.getpid()}\n"
+
+
 # ------------------------------------------------------ watch ----
 
 def test_settings_defaults_the_watch_node(data_dir, tmp_path):
@@ -3396,6 +3423,27 @@ def test_settings_set_renames_into_place_under_the_watchers_state_lock(data_dir)
 
 
 EVENTS = ("review_started", "question", "draft_ready", "posted", "re_review", "findings", "error")
+
+
+def test_settings_set_waits_on_the_watchers_lock_even_where_mkdir_is_not_exclusive(data_dir, nonexclusive_mkdir):
+    f = _demo_settings(data_dir, {"review": {"post_lgtm": True}})
+    lock = f.parent / "watch" / ".lock"
+    lock.mkdir(parents=True)
+    holder = subprocess.Popen(["sleep", "30"])
+    (lock / "pid").write_text(f"{holder.pid}\n")
+    try:
+        p = subprocess.Popen([str(CLI), "settings", "--repo", "demo", "--set", "review.post_lgtm", "--value", "false"],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env={**os.environ, **nonexclusive_mkdir})
+        time.sleep(1.5)
+        assert p.poll() is None and json.loads(f.read_text())["review"]["post_lgtm"] is True, \
+            "wrote while the watcher held its state lock"
+        holder.kill(); holder.wait()
+        assert p.wait(timeout=20) == 0, p.stderr.read()
+    finally:
+        if holder.poll() is None:
+            holder.kill(); holder.wait()
+    assert json.loads(f.read_text())["review"]["post_lgtm"] is False
 
 
 def test_settings_set_writers_reclaiming_one_dead_lock_never_hold_it_together(data_dir):
