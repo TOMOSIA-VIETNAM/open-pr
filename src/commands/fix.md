@@ -74,8 +74,8 @@ touching any file, proceeding to Step 2.
    established that prefix-matches "Head SHA" ⇒ `Use the session's checkout at <path> (Recommended)`
    heads the options; else the recommendation is
    `Fix in a fresh worktree (Recommended)` — `<op> checkout <target>` with `--head-sha` = "Head SHA",
-   `--base <baseRefName> --repo-dir <repo_dir>` (the worktree lands under `<data>`), gates it; the user's own branch/tree stays untouched; `cd` into the printed
-   worktree, continue there — vs stop-and-checkout yourself, printing:
+   `--base <baseRefName> --repo-dir <repo_dir>` (the worktree lands under `<data>`), gates it; the user's own branch/tree stays untouched; `<repo_dir>` = its printed `worktree=`
+   from here on, `cd` into it — vs stop-and-checkout yourself, printing:
    ```
    ❌ Current branch (`<current branch>`) doesn't match the PR's branch (`<headRefName>`). Check
       out the correct branch `<headRefName>` and call this again.
@@ -169,8 +169,9 @@ signal (e.g. the repo's recent `git log`), else
 ## Step 9 — Push
 
 `<push>` = `<op> push <target> --branch <headRefName> --dir <repo_dir>`, on a branch and detached alike —
-the remote is matched to the PR's host, never a blind `origin`. It failing (exit 5: no remote reaches
-that host + repo) ⇒ report its stderr as printed, STOP. FORBIDDEN: retrying with other credentials or remotes.
+the script picks the remote, never a blind `origin`. It failing (exit 5: no remote pushes to the PR's
+branch repository on its host — a fork PR's is the fork) ⇒ report its stderr as printed, STOP.
+FORBIDDEN: retrying with other credentials or remotes.
 
 - **`auto_push: false`** (default) → STOP at local, tell the dev in 1 short sentence ("Fixed +
   committed locally. Say 'push' when you want me to push it up + reply."). The dev expresses the INTENT

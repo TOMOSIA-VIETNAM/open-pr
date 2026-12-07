@@ -57,7 +57,7 @@ the reviewed repo. Before writing under `<data>` → state `<data>` + `<repo>` i
 `worktree=<path>`; PR code on disk, main tree untouched, gated to the commit the "Diff" was read at.
 `Read`/`Grep` at `<worktree>/<path>`. Exit 2 ⇒ STOP, print both SHAs + `<worktree>` and that
 `/open-pr:clean` removes it. Exit 3 ⇒ STOP with its stderr. Exit 5 ⇒ STOP, say plainly that no remote of
-`<repo_dir>` reaches the PR's repo. FORBIDDEN: retrying past the script's own retry, or comparing against a freshly fetched SHA
+`<repo_dir>` matches the PR's host + repo. FORBIDDEN: retrying past the script's own retry, or comparing against a freshly fetched SHA
 — that hides the stale diff.
 
 Then try `Read`ing `<worktree>/.gitmodules` — every run, never cached. Exists && "Diff" carries

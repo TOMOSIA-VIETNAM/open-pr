@@ -320,34 +320,44 @@ url_host_path() {
     printf '%s %s\n' "$host" "$(printf '%s' "$path" | sed -E 's~^/+~~; s~/+$~~; s~\.git$~~')"
 }
 
-# remote_matches <url> <host> <owner/repo>: the URL reaches that repository on that host. Hostnames
-# compare without a port (--host comes from the web URL; an ssh remote names its own port, or
-# none). Two more forms count: a local mirror path ending /<host>/<owner>/<repo>, and an ssh host
-# alias (git@github-work:o/r, one per account) whose `ssh -G` HostName is the host — read from the
-# user's ssh config, nothing is contacted.
+# remote_matches <url> <host> <owner/repo>: the URL reaches that repository on that host. An
+# http(s) remote names the web instance, so its host:port must equal --host (443 and 80 count as
+# unwritten); an ssh or git one names a service port of its own, so hostnames compare without a
+# port. Two more forms count: a local mirror path ending /<host>/<owner>/<repo>, and an ssh host
+# alias (git@github-work:o/r, one per account) whose `ssh -G` HostName — read for the URL's own
+# user, from the user's ssh config, nothing contacted — is the host.
 remote_matches() {
-    want_h=$(printf '%s' "${2%%:*}" | tr 'A-Z' 'a-z'); want_p=$(printf '%s' "$3" | tr 'A-Z' 'a-z')
+    want=$(printf '%s' "$2" | tr 'A-Z' 'a-z' | sed -E 's~:(443|80)$~~'); want_h=${want%%:*}
+    want_p=$(printf '%s' "$3" | tr 'A-Z' 'a-z')
     u=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
     if hp=$(url_host_path "$u"); then
-        h=${hp%% *}; h=${h%%:*}
+        h=${hp%% *}
         [ "${hp#* }" = "$want_p" ] || return 1
+        case "$u" in
+            http://*|https://*) [ "$(printf '%s' "$h" | sed -E 's~:(443|80)$~~')" = "$want" ]; return ;;
+        esac
+        h=${h%%:*}
         [ "$h" != "$want_h" ] || return 0
-        case "$u" in http://*|https://*|git://*) return 1 ;; esac
+        case "$u" in git://*) return 1 ;; esac
         # a bare name only: the remote of a submodule comes from the PR's own .gitmodules
         printf '%s' "$h" | grep -Eqx '[a-z0-9][a-z0-9._-]*' || return 1
         command -v ssh >/dev/null 2>&1 || return 1
-        [ "$(ssh -G "$h" 2>/dev/null | sed -n 's/^hostname //p' | tr 'A-Z' 'a-z')" = "$want_h" ]
+        a=${1#ssh://}; a=${a%%[:/]*}; usr=""
+        case "$a" in *@*) usr=${a%%@*} ;; esac
+        printf '%s' "$usr" | grep -Eqx '([A-Za-z0-9_][A-Za-z0-9._-]*)?' || return 1
+        [ "$(ssh -G ${usr:+-l "$usr"} "$h" 2>/dev/null | sed -n 's/^hostname //p' | tr 'A-Z' 'a-z')" = "$want_h" ]
         return
     fi
     case "$(printf '%s' "$u" | sed -E 's~/+$~~; s~\.git$~~')" in */"$want_h/$want_p") return 0 ;; esac
     return 1
 }
 
-# remotes_matching <dir> <host> <owner/repo>: the name of each remote of <dir> that remote_matches,
-# 1 per line, read from the effective URL (insteadOf applied) — the endpoint a fetch really hits.
+# remotes_matching <dir> <host> <owner/repo> [push]: the name of each remote of <dir> that
+# remote_matches, 1 per line, read from the effective URL (insteadOf applied) — the fetch URL, or
+# with `push` the push URL — the endpoint that operation really hits.
 remotes_matching() {
     for rn in $(git -C "$1" remote 2>/dev/null); do
-        ru=$(git -C "$1" remote get-url "$rn" 2>/dev/null) || continue
+        ru=$(git -C "$1" remote get-url ${4:+--push} "$rn" 2>/dev/null | head -n 1) || continue
         if remote_matches "$ru" "$2" "$3"; then printf '%s\n' "$rn"; fi
     done
 }
@@ -434,9 +444,9 @@ cmd_repo_target() {
 # The remote whose URL matches the PR's host + owner/repo (remote_matches). A clone can carry one
 # remote per vendor — a blind `origin` fetches or pushes the wrong host there — so no match is an
 # error (exit 5), never a guess.
-find_remote() {   # $1 = git dir, $2 = host, $3 = owner/repo
-    m=$(remotes_matching "$1" "$2" "$3" | head -n 1)
-    [ -n "$m" ] || die 5 "open-pr.sh: no git remote of $1 points at $2 $3 — the PR's host and repository. Add that remote (git remote add <name> <url>), or pass the --host its URL names."
+find_remote() {   # $1 = git dir, $2 = host, $3 = owner/repo, $4 = push: match the push URL
+    m=$(remotes_matching "$1" "$2" "$3" "${4:-}" | head -n 1)
+    [ -n "$m" ] || die 5 "open-pr.sh: no git remote of $1 points at $2 $3. Add that remote (git remote add <name> <url>), or pass the --host its URL names."
     printf '%s' "$m"
 }
 
@@ -2051,20 +2061,38 @@ cmd_stacks() {
 }
 
 # ---------------------------------------------------------------- push ----
-# HEAD:branch to the remote matching the PR's host — a blind `origin` on a
-# multi-remote clone pushes one vendor's PR to another vendor's repository.
+# The repository the PR's branch lives in, `owner/repo`: the base repository, or a fork. Empty when
+# the vendor no longer knows it (a deleted fork).
+pr_head_repo() {
+    case "$V" in
+        github) gh api "repos/$OWNER/$REPO/pulls/$N" | jq -r '.head.repo.full_name // ""' ;;
+        gitlab)
+            src=$(gl_mr_cached "$N" | jq -r 'if .source_project_id == .target_project_id then "" else .source_project_id // "" end') || return 1
+            if [ -z "$src" ]; then printf '%s/%s\n' "$OWNER" "$REPO"
+            else glab api "projects/$src" | jq -r '.path_with_namespace // ""'; fi ;;
+        bitbucket)
+            bb_curl "$BB_API/pullrequests/$N?fields=source.repository.full_name" | jq -r '.source.repository.full_name // ""' ;;
+    esac
+}
+
+# HEAD:branch to the remote whose push URL is the PR's own branch repository on the PR's host — a
+# blind `origin` on a multi-remote clone pushes one vendor's PR to another vendor's repository, and
+# the base repository of a fork PR is not where its branch lives.
 cmd_push() {
     parse_args "$@"
-    V=$(req vendor); OWNER=$(req owner); REPO=$(req repo); BRANCH=$(req branch)
+    post_init
+    BRANCH=$(req branch)
     check_ident '^[A-Za-z0-9._/-]+$' "$BRANCH"
     D=$(arg dir); [ -n "$D" ] || D=.
     HOST=$(arg host)
     if [ -z "$HOST" ]; then
         case "$V" in github) HOST=github.com ;; gitlab) HOST=gitlab.com ;; bitbucket) HOST=bitbucket.org ;; esac
     fi
-    REMOTE=$(find_remote "$D" "$HOST" "$OWNER/$REPO")
+    HR=$(pr_head_repo) || HR=""
+    [ -n "$HR" ] || die 1 "open-pr.sh push: could not read which repository PR #$N's branch lives in (a deleted fork has none) — surface this to the user as printed."
+    REMOTE=$(find_remote "$D" "$HOST" "$HR" push)
     git -C "$D" push "$REMOTE" "HEAD:$BRANCH" \
-        || die 1 "push to remote '$REMOTE' ($(git -C "$D" remote get-url "$REMOTE" 2>/dev/null)) failed — surface this to the user as printed; the plugin never works around credentials or forces."
+        || die 1 "push to remote '$REMOTE' ($(git -C "$D" remote get-url --push "$REMOTE" 2>/dev/null)) failed — surface this to the user as printed; the plugin never works around credentials or forces."
 }
 
 # ------------------------------------------------------------ selftest ----
@@ -2182,7 +2210,7 @@ Subcommands:
       (any URL form, an ssh Host alias of H)
   checkout --head-sha S --base B (--repo-dir D | --worktree W --submodule-path P)
       main: worktree add + PR checkout; submodule: init THAT path + checkout into it. Gates the tree
-      against S (one retry), fetches `origin/<B>` by explicit refspec; no remote reaches the PR's
+      against S (one retry), fetches `origin/<B>` by explicit refspec; no remote matches the PR's
       host + repo ⇒ exit 5, before any worktree. Prints `worktree=…`. One per
       repo at a time: waits `--lock-timeout` s (120), then exit 1
   verify-line --worktree W --path P --line N --side LEFT|RIGHT --base B
@@ -2206,7 +2234,8 @@ Subcommands:
   resolve --thread-id T
       resolve a review thread
   push --branch B [--dir D]
-      `HEAD:B` to the remote matching the PR's host — never a blind `origin` (none ⇒ exit 5).
+      `HEAD:B` to the remote whose push URL is the PR's branch repository (a fork PR: the fork) on
+      the PR's host — never a blind `origin` (none ⇒ exit 5).
       Failure is printed and STOPS the flow; the plugin never works around credentials
   react --comment-id C --emoji E [--kind line|top]
       `top` = conversation comment. `NO-EQUIVALENT` on Bitbucket
@@ -2310,7 +2339,7 @@ Exit codes:
   2  head-SHA gate failed after its one retry
   3  vendor checkout error (e.g. force-push)
   4  invalid PR URL or value
-  5  repo dir unresolvable, or no remote there reaches the PR's repo
+  5  repo dir unresolvable, or no remote there matches the PR's repo
   6  missing credentials
   7  `<data>` not set for that location
   8  `post`: a pending review of yours is already on the PR; nothing posted

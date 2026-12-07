@@ -24,14 +24,14 @@ Common options, elided from the table: `<target>` = `--vendor V --owner O --repo
 | `target <url>` | validate + parse → `vendor/owner/repo/pull_number/host` lines |
 | `context [--max-patch-bytes B] [--sections s,…]` | fetch in safe order (Head SHA before Diff, sizes before patch), print `## <label>` sections. Default `info,head,files,sizes,diff,commits,comments,ci`; also `reviews,account,threads`. `--max-patch-bytes` required with `diff` — omission happens inside the call, never post-hoc |
 | `locate-repo --owner O --repo R --host H` | `<repo_dir>`: pwd, else the one git checkout ≤4 levels below with a remote reaching H's O/R (any URL form, an ssh Host alias of H) |
-| `checkout --head-sha S --base B (--repo-dir D \| --worktree W --submodule-path P)` | main: worktree add + PR checkout; submodule: init THAT path + checkout into it. Gates the tree against S (one retry), fetches `origin/<B>` by explicit refspec; no remote reaches the PR's host + repo ⇒ exit 5, before any worktree. Prints `worktree=…`. One per repo at a time: waits `--lock-timeout` s (120), then exit 1 |
+| `checkout --head-sha S --base B (--repo-dir D \| --worktree W --submodule-path P)` | main: worktree add + PR checkout; submodule: init THAT path + checkout into it. Gates the tree against S (one retry), fetches `origin/<B>` by explicit refspec; no remote matches the PR's host + repo ⇒ exit 5, before any worktree. Prints `worktree=…`. One per repo at a time: waits `--lock-timeout` s (120), then exit 1 |
 | `verify-line --worktree W --path P --line N --side LEFT\|RIGHT --base B` | print that line's REAL content (LEFT = merge-base blob) or `UNCONFIRMABLE <reason>` — the caller judges the match |
 | `post --payload F` | create the vendor's unpublished stage. Payload, ONE shape everywhere: `{"body","commit_id","comments":[{"path","line","side","body"}]}`. GitHub prints `review_id=…`. A comment off every hunk goes on its file, `moved_to_file=<path:line>`; outside the PR's files (or refused there) into the overview, `moved_to_overview=<path:line>` |
 | `publish [--review-id I] [--payload F]` | make it visible (GitHub needs `--review-id`; Bitbucket re-takes `--payload`, posts overview first). GitLab exit 1: part landed; a re-run never posts twice |
 | `post-verify [--review-id I] [--marker M] [--payload F]` | what the PR actually shows (Bitbucket: `--marker` = the finding marker); last line `url=<review overview>` once published (GitLab, Bitbucket: found by `--payload`'s body, else the newest plugin one), after its `counts=<json>` (GitHub, GitLab) |
 | `reply --comment-id C --body-file F [--kind line\|top] [--thread-id T]` | reply on a thread (`top` = overview-level). GitLab replies into the DISCUSSION — also pass the thread holding C |
 | `resolve --thread-id T` | resolve a review thread |
-| `push --branch B [--dir D]` | `HEAD:B` to the remote matching the PR's host — never a blind `origin` (none ⇒ exit 5). Failure is printed and STOPS the flow; the plugin never works around credentials |
+| `push --branch B [--dir D]` | `HEAD:B` to the remote whose push URL is the PR's branch repository (a fork PR: the fork) on the PR's host — never a blind `origin` (none ⇒ exit 5). Failure is printed and STOPS the flow; the plugin never works around credentials |
 | `react --comment-id C --emoji E [--kind line\|top]` | `top` = conversation comment. `NO-EQUIVALENT` on Bitbucket |
 | `account` | login name, or `UNKNOWN` (marker-only detection) |
 | `commit-url --sha S` | markdown commit link |
@@ -43,7 +43,7 @@ Common options, elided from the table: `<target>` = `--vendor V --owner O --repo
 | `star --add \| --later` | star open-pr via gh (exit 1: `url=` to star by hand) \| quiet `star_ask` for 30 days |
 | `stacks [--repo-dir D] <path>…` | `path<TAB>stack` per file, overlays applied. `.md` = the caller's judgment: agent-instructions ⇔ the CONTENT instructs an AI agent; prompt text inside code files adds `agent-instructions` onto the base stack |
 
-Exit codes: 0 = ok · 1 = other — post errors add a `hint:` line · 2 = head-SHA gate failed after its one retry · 3 = vendor checkout error (e.g. force-push) · 4 = invalid PR URL or value · 5 = repo dir unresolvable, or no remote there reaches the PR's repo · 6 = missing credentials · 7 = `<data>` not set for that location · 8 = `post`: a pending review of yours is already on the PR; nothing posted · 9 = vendor rate limit (the watcher's poll).
+Exit codes: 0 = ok · 1 = other — post errors add a `hint:` line · 2 = head-SHA gate failed after its one retry · 3 = vendor checkout error (e.g. force-push) · 4 = invalid PR URL or value · 5 = repo dir unresolvable, or no remote there matches the PR's repo · 6 = missing credentials · 7 = `<data>` not set for that location · 8 = `post`: a pending review of yours is already on the PR; nothing posted · 9 = vendor rate limit (the watcher's poll).
 <!-- /open-pr.sh --help -->
 
 Normalized shapes, identical on every vendor: "Old comments" = 1 JSON/line

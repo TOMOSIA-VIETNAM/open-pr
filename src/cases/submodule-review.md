@@ -51,7 +51,7 @@ comments" is not an error.
 Step C's "Head SHA", `--base` = the submodule PR's `baseRefName` — it inits the bumped path, checks the
 submodule PR out into it, gates that tree, and fetches the submodule's own base ref. Exit 2 ⇒ SKIP
 Step E + Step F, report both SHAs + `<submodule-path>` as left unreviewed, MAIN PR's review continues
-unblocked. Exit 5 (the submodule's own remote does not reach that PR's host + repo) ⇒ the same skip,
+unblocked. Exit 5 (the submodule's own remote does not match that PR's host + repo) ⇒ the same skip,
 reported as the link not matching the submodule. FORBIDDEN: `git worktree add` again, or `--recursive` anything (nested is out of scope, see
 "Known limitations").
 
