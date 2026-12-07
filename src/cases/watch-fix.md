@@ -5,7 +5,7 @@ Read by `commands/watch.md` when `<roles>` holds `fix`; its rules, `<op>`, `<wat
 now" (toast, menu bar) or `fix #N` in chat. FORBIDDEN: opening one on a `findings` event alone.
 Every notify below adds `--role fix`.
 
-**Here or background.** A PR whose head branch (event `head_branch`, else `<op> context … --sections
+**Here or background.** A PR whose head branch (event `head_branch`, else `<op> context <target> --sections
 info` → `headRefName`) = `git -C <dir> branch --show-current` is fixed **here**; others in the
 background. Either empty ⇒ chat context decides; the user's `fix #N here` / `in the background` holds
 for that PR. Step 3's message names that branch and each `<listed>` PR's mode.
@@ -46,6 +46,6 @@ table.
 `question` first — `Ask for a re-review (Recommended)` · `Not now`. Only on that yes, with
 `findings` = `<watch> status --pr N --role fix`'s: `Write` `<prompts>/pr-N-rereview.md` = this repo's
 `trigger` when it is a `/word`, else `@<findings.user>`, then ` re-review` — no marker, or it never
-triggers — and `<op> reply --vendor … --owner … --repo … --pr N --body-file <it>` + `<request thread>`
+triggers — and `<op> reply <target> --body-file <it>` + `<request thread>`
 (`commands/watch.md`), else `--comment-id <findings.comment_id> --kind top` (+ `--thread-id
 <findings.thread_id>` when set). FORBIDDEN: posting it without that yes.
