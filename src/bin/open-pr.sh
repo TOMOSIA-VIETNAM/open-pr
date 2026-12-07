@@ -1696,18 +1696,22 @@ cmd_commit_url() {
 
 # review-range: what this review covers. Every review reads the whole PR, so `whole=` links the
 # PR's changes up to the head B (compare merge-base...B, its text B); a re-review adds `new=`, the
-# commits since the newest earlier review by this plugin, A...B. That A is only kept while the
+# commits since the newest earlier review this account posted with this plugin, A...B. That A is only kept while the
 # worktree knows it as an ancestor of B and it differs from B — a force-push since, or nothing new,
 # leaves `new=` empty. GitHub records each review's commit; elsewhere the overview's own anchor link
 # carries it (its compare form's right side, or a plain commit link).
+# Only the running account's own overviews count: a developer's self-review with this plugin is not
+# the review this one follows. An account the vendor cannot name (UNKNOWN) ⇒ no previous review.
 prev_reviewed() {
+    me=$(ctx_account 2>/dev/null || true)
+    case "$me" in ""|UNKNOWN|null) return 0 ;; esac
     case "$V" in
         github) gh api --paginate "repos/$OWNER/$REPO/pulls/$N/reviews" \
-                    | jq -r "$JQ_MARKED$JQ_OVERVIEW"'.[] | select(.state != "PENDING" and (.body // "" | our_overview)) | .commit_id' ;;
+                    | jq -r --arg me "$me" "$JQ_MARKED$JQ_OVERVIEW"'.[] | select(.state != "PENDING" and .user.login == $me and (.body // "" | our_overview)) | .commit_id' ;;
         gitlab) gl_discussions_cached "$N" \
-                    | jq -r "$JQ_MARKED$JQ_OVERVIEW$JQ_ANCHOR_SHA"'.[] | .notes[0] | select(.position == null and .system != true and (.body // "" | our_overview)) | .body | anchor_sha' ;;
-        bitbucket) bb_paged "$BB_API/pullrequests/$N/comments?pagelen=100&fields=next,values.content.raw,values.inline,values.parent.id,values.deleted" \
-                    "$JQ_MARKED$JQ_OVERVIEW$JQ_ANCHOR_SHA"'.values[] | select(.deleted != true and .inline == null and .parent == null) | .content.raw // "" | select(our_overview) | anchor_sha' ;;
+                    | jq -r --arg me "$me" "$JQ_MARKED$JQ_OVERVIEW$JQ_ANCHOR_SHA"'.[] | .notes[0] | select(.position == null and .system != true and .author.username == $me and (.body // "" | our_overview)) | .body | anchor_sha' ;;
+        bitbucket) bb_paged "$BB_API/pullrequests/$N/comments?pagelen=100&fields=next,values.content.raw,values.user.nickname,values.inline,values.parent.id,values.deleted" \
+                    "$JQ_MARKED$JQ_OVERVIEW$JQ_ANCHOR_SHA"'.values[] | select(.deleted != true and .inline == null and .parent == null and .user.nickname == "'"$(printf '%s' "$me" | tr -cd 'A-Za-z0-9_.-')"'") | .content.raw // "" | select(our_overview) | anchor_sha' ;;
     esac | tail -n 1
 }
 # The SHA an overview's anchor names — its first commit or compare link: B of a compare link
@@ -2212,7 +2216,8 @@ Subcommands:
       markdown commit link
   review-range --head-sha S --worktree W --base B
       what this review covers: `to=` S in full · `base=` its merge base with `origin/<B>` · `since=`
-      the commit this plugin's previous review covered, an ancestor of S (else empty) · `whole=`
+      the commit this account's previous plugin review covered, an ancestor of S (else empty;
+      `UNKNOWN` account ⇒ empty) · `whole=`
       markdown link, text S, to the compare view `base...S` (the whole PR) · `new=` markdown link
       `since...S`, empty when `since` is
   marker --kind finding|reply|claim|report [--comment-id C]

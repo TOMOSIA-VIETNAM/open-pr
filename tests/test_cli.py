@@ -601,7 +601,7 @@ def test_checkout_of_a_submodule_pr_on_another_vendor_uses_that_prs_own_target(s
 
 # --------------------------------------------------------- review-range ----
 # Every review reads the whole PR, so the overview anchors to it — merge-base...head — and a
-# re-review adds the commits new since the previous review, A...head.
+# re-review adds the commits new since the previous review this account posted, A...head.
 
 @pytest.fixture
 def three_commits(tmp_path):
@@ -631,13 +631,18 @@ GH = ("--vendor", "github", "--owner", "o", "--repo", "r", "--pr", "5", "--host"
 GH_WEB = "https://github.com/o/r"
 
 
-def gh_overview(commit, body="**LGTM 🌟** (commit x)\n\n<!-- bot-review -->", state="COMMENTED"):
-    return {"id": 1, "commit_id": commit, "body": body, "state": state, "user": {"login": "bot"}}
+def gh_overview(commit, body="**LGTM 🌟** (commit x)\n\n<!-- bot-review -->", state="COMMENTED", user="bot"):
+    return {"id": 1, "commit_id": commit, "body": body, "state": state, "user": {"login": user}}
+
+
+def gh_reviews(shims, *reviews):
+    """`gh api user --jq .login` answers `bot`, the running account."""
+    serve(shims, "gh", [("api user", "bot\n"), ("pulls/5/reviews", list(reviews))])
 
 
 def test_review_range_first_review_links_the_whole_pr_only(shims, three_commits):
     wt, (c0, c1, c2) = three_commits
-    serve(shims, "gh", [("pulls/5/reviews", [gh_overview(c1, body="a human review")])])
+    gh_reviews(shims, gh_overview(c1, body="a human review"))
     got = review_range(shims, wt, c2[:12], *GH)
     assert got == {"to": c2, "base": c0, "since": "", "new": "",
                    "whole": f"[{c2[:7]}]({GH_WEB}/compare/{c0}...{c2})"}, \
@@ -646,7 +651,7 @@ def test_review_range_first_review_links_the_whole_pr_only(shims, three_commits)
 
 def test_review_range_rereview_adds_the_commits_new_since_the_previous_review(shims, three_commits):
     wt, (c0, c1, c2) = three_commits
-    serve(shims, "gh", [("pulls/5/reviews", [gh_overview(c1), gh_overview("f" * 40, state="PENDING")])])
+    gh_reviews(shims, gh_overview(c1), gh_overview("f" * 40, state="PENDING"))
     got = review_range(shims, wt, c2, *GH)
     assert got["whole"] == f"[{c2[:7]}]({GH_WEB}/compare/{c0}...{c2})"
     assert (got["since"], got["new"]) == (c1, f"[{c1[:7]}...{c2[:7]}]({GH_WEB}/compare/{c1}...{c2})"), \
@@ -656,15 +661,38 @@ def test_review_range_rereview_adds_the_commits_new_since_the_previous_review(sh
 @pytest.mark.parametrize("prev", ["e" * 40, "c2"], ids=["force-pushed-away", "nothing-new"])
 def test_review_range_without_a_usable_previous_commit_has_no_new_part(shims, three_commits, prev):
     wt, (c0, c1, c2) = three_commits
-    serve(shims, "gh", [("pulls/5/reviews", [gh_overview(c2 if prev == "c2" else prev)])])
+    gh_reviews(shims, gh_overview(c2 if prev == "c2" else prev))
     got = review_range(shims, wt, c2, *GH)
     assert (got["since"], got["new"]) == ("", "")
     assert got["whole"] == f"[{c2[:7]}]({GH_WEB}/compare/{c0}...{c2})"
 
 
+def test_review_range_follows_only_this_accounts_own_review(shims, three_commits):
+    """A developer's self-review with this plugin, posted after ours, is not the review this one
+    follows: `since` stays on the running account's own."""
+    wt, (c0, c1, c2) = three_commits
+    gh_reviews(shims, gh_overview(c0, user="bot"), gh_overview(c1, user="dev"))
+    assert review_range(shims, wt, c2, *GH)["since"] == c0, "the dev's newer review at c1 was followed"
+    gh_reviews(shims, gh_overview(c1, user="dev"))
+    assert review_range(shims, wt, c2, *GH)["new"] == "", "only a dev's review: this is a first review"
+
+
+def test_review_range_with_an_unknown_account_links_the_whole_pr_only(shims, three_commits):
+    """Bitbucket behind a workspace token cannot name its account: no review can be told ours."""
+    wt, (c0, c1, c2) = three_commits
+    body = f"**LGTM 🌟** (commit [{c1[:7]}](https://bitbucket.org/w/r/commits/{c1}))\n\n[bot-review]: #"
+    serve(shims, "curl", [("comments", {"values": [{"content": {"raw": body}, "user": {"nickname": "bot"},
+                                                    "inline": None, "parent": None, "deleted": False}], "next": None})])
+    r = run("review-range", "--vendor", "bitbucket", "--owner", "w", "--repo", "r", "--pr", "7", "--head-sha", c2,
+            "--worktree", str(wt), "--base", "main",
+            env_extra={**env_for(shims), "BITBUCKET_EMAIL": "", "BITBUCKET_API_TOKEN": ""}, check=True)
+    got = dict(l.split("=", 1) for l in r.stdout.splitlines())
+    assert (got["since"], got["new"]) == ("", "")
+
+
 def test_review_range_without_a_merge_base_links_the_head_commit(shims, three_commits):
     wt, (c0, c1, c2) = three_commits
-    serve(shims, "gh", [("pulls/5/reviews", [])])
+    gh_reviews(shims)
     r = run("review-range", *GH, "--head-sha", c2, "--worktree", str(wt), "--base", "gone",
             env_extra=env_for(shims), check=True)
     got = dict(l.split("=", 1) for l in r.stdout.splitlines())
@@ -678,16 +706,20 @@ def test_review_range_gitlab_reads_the_previous_overviews_anchor_on_its_own_host
     gl = ("--vendor", "gitlab", "--owner", "g", "--repo", "p", "--pr", "9", "--host", "gitlab.example.co.jp")
     web = "https://gitlab.example.co.jp/g/p/-"
     old = f"### 🤖【AI REVIEW】Overview\nReviewed at [{c1[:7]}]({web}/commit/{c1}).\n\n<!-- bot-review -->"
-    serve(shims, "glab", [("discussions", [
-        {"notes": [{"id": 1, "body": old, "position": None, "system": False}]},
-        {"notes": [{"id": 2, "body": f"see {web}/commit/{c2}", "position": None, "system": False}]},
+    me = {"username": "bot"}
+    serve(shims, "glab", [("api user", me), ("discussions", [
+        {"notes": [{"id": 1, "body": old, "position": None, "system": False, "author": me}]},
+        {"notes": [{"id": 2, "body": f"see {web}/commit/{c2}", "position": None, "system": False, "author": me}]},
+        {"notes": [{"id": 3, "body": old.replace(c1, c2), "position": None, "system": False,
+                    "author": {"username": "dev"}}]},
     ])])
     got = review_range(shims, wt, c2, *gl)
     assert got["whole"] == f"[{c2[:7]}]({web}/compare/{c0}...{c2})"
     assert got["new"] == f"[{c1[:7]}...{c2[:7]}]({web}/compare/{c1}...{c2})"
     new = (f"### 🤖【AI REVIEW】Overview\n[{c1[:7]}]({web}/compare/{c0}...{c1}) "
            f"([{c0[:7]}...{c1[:7]}]({web}/compare/{c0}...{c1}))\n\n<!-- bot-review -->")
-    serve(shims, "glab", [("discussions", [{"notes": [{"id": 1, "body": new, "position": None, "system": False}]}])])
+    serve(shims, "glab", [("api user", me), ("discussions", [
+        {"notes": [{"id": 1, "body": new, "position": None, "system": False, "author": me}]}])])
     assert review_range(shims, wt, c2, *gl)["since"] == c1
 
 
@@ -695,9 +727,13 @@ def test_review_range_bitbucket_links_its_compare_view(shims, three_commits):
     wt, (c0, c1, c2) = three_commits
     web = "https://bitbucket.org/w/r"
     body = f"**LGTM 🌟** (commit [{c1[:7]}]({web}/branches/compare/{c1}%0D{c0}#diff))\n\n[bot-review]: #"
-    serve(shims, "curl", [("comments", {"values": [
-        {"content": {"raw": body}, "inline": None, "parent": None, "deleted": False}], "next": None})])
-    got = review_range(shims, wt, c2[:12], "--vendor", "bitbucket", "--owner", "w", "--repo", "r", "--pr", "7")
+    serve(shims, "curl", [("2.0/user", {"nickname": "bot"}), ("comments", {"values": [
+        {"content": {"raw": body}, "user": {"nickname": "bot"}, "inline": None, "parent": None, "deleted": False}],
+        "next": None})])
+    r = run("review-range", "--vendor", "bitbucket", "--owner", "w", "--repo", "r", "--pr", "7", "--head-sha", c2[:12],
+            "--worktree", str(wt), "--base", "main",
+            env_extra={**env_for(shims), "BITBUCKET_EMAIL": "me@x", "BITBUCKET_API_TOKEN": "t"}, check=True)
+    got = dict(l.split("=", 1) for l in r.stdout.splitlines())
     assert got["whole"] == f"[{c2[:7]}]({web}/branches/compare/{c2}%0D{c0}#diff)"
     assert got["new"] == f"[{c1[:7]}...{c2[:7]}]({web}/branches/compare/{c2}%0D{c1}#diff)", \
         "Bitbucket names the newer side first"
