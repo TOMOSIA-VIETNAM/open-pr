@@ -472,6 +472,10 @@ def ssh_alias(tmp_path):
     ("https://gitlab.example.co.jp:9443/g/p.git", "gitlab.example.co.jp:8443", False),
     ("https://gitlab.example.co.jp:8443/g/p.git", "gitlab.example.co.jp", False),
     ("https://gitlab.example.co.jp:443/g/p.git", "gitlab.example.co.jp", True),
+    ("http://gitlab.example.co.jp:80/g/p", "gitlab.example.co.jp", True),
+    ("https://gitlab.example.co.jp:80/g/p.git", "gitlab.example.co.jp", False),
+    ("/srv/mirrors/gitlab.example.co.jp:8443/g/p.git", "gitlab.example.co.jp:8443", True),
+    ("/srv/mirrors/gitlab.example.co.jp/g/p.git", "gitlab.example.co.jp:8443", False),
     ("ssh://git@gitlab.example.co.jp:2222/g/p.git", "gitlab.example.co.jp", True),
     ("ssh://git@gitlab.example.co.jp:2222/g/p.git", "gitlab.example.co.jp:8443", True),
     ("ssh://git@gitlab.example.co.jp/g/p", "gitlab.example.co.jp", True),
@@ -667,9 +671,12 @@ def test_review_range_rereview_adds_the_commits_new_since_the_previous_review(sh
         "the pending draft is not a review that covered anything yet"
 
 
-@pytest.mark.parametrize("prev", ["e" * 40, "c2"], ids=["force-pushed-away", "nothing-new"])
+@pytest.mark.parametrize("prev", ["e" * 40, "diverged", "c2"], ids=["force-pushed-away", "not-an-ancestor", "nothing-new"])
 def test_review_range_without_a_usable_previous_commit_has_no_new_part(shims, three_commits, prev):
     wt, (c0, c1, c2) = three_commits
+    if prev == "diverged":   # known to the worktree, but on a history the head no longer carries
+        prev = git("-c", "user.email=t@t", "-c", "user.name=t", "commit-tree", "-p", c0, "-m", "side",
+                   git("rev-parse", f"{c0}^{{tree}}", cwd=wt), cwd=wt)
     gh_reviews(shims, gh_overview(c2 if prev == "c2" else prev))
     got = review_range(shims, wt, c2, *GH)
     assert (got["since"], got["new"]) == ("", "")
@@ -730,6 +737,14 @@ def test_review_range_gitlab_reads_the_previous_overviews_anchor_on_its_own_host
     serve(shims, "glab", [("api user", me), ("discussions", [
         {"notes": [{"id": 1, "body": new, "position": None, "system": False, "author": me}]}])])
     assert review_range(shims, wt, c2, *gl)["since"] == c1
+
+
+def test_review_range_on_gitlab_without_a_host_fails_and_prints_no_range(shims, three_commits):
+    wt, (c0, c1, c2) = three_commits
+    serve(shims, "glab", [("discussions", [])])
+    r = run("review-range", "--vendor", "gitlab", "--owner", "g", "--repo", "p", "--pr", "9", "--head-sha", c2,
+            "--worktree", str(wt), "--base", "main", env_extra=env_for(shims))
+    assert r.returncode != 0 and r.stdout == "", "an empty whole= would anchor the overview to nothing"
 
 
 def test_review_range_bitbucket_links_its_compare_view(shims, three_commits):
@@ -2126,6 +2141,13 @@ def test_push_targets_the_remote_matching_the_pr_host(fixture_repo, shims):
             env_extra=env_for(shims), check=True)
     assert "bitbucket.org" not in r.stderr, "the wrong-vendor origin was contacted"
     assert tip(gh_mirror) == new, "the commit did not land on the matching remote's branch"
+    # `git push` sends to every push URL: one outside the PR's repository disqualifies the remote
+    git("-C", str(clone), "remote", "set-url", "--add", "--push", "gh", str(gh_mirror))
+    git("-C", str(clone), "remote", "set-url", "--add", "--push", "gh", "git@github.com:else/where.git")
+    extra = run("push", "--vendor", "github", "--owner", "o", "--repo", "r", "--pr", "5",
+                "--host", "github.com", "--branch", "feature", "--dir", str(clone), env_extra=env_for(shims))
+    assert extra.returncode == 5, extra.stderr
+    git("-C", str(clone), "config", "--unset-all", "remote.gh.pushurl")
     # no remote reaches the PR's host + repo -> exit 5 naming both, and no push to a guessed origin
     serve(shims, "glab", [("merge_requests/4", {"source_project_id": 1, "target_project_id": 1})])
     gl = ("push", "--vendor", "gitlab", "--owner", "x", "--repo", "y", "--pr", "4",
@@ -2133,10 +2155,11 @@ def test_push_targets_the_remote_matching_the_pr_host(fixture_repo, shims):
     none = run(*gl, env_extra=env_for(shims))
     assert none.returncode == 5 and "gitlab.example.invalid x/y" in none.stderr, none.stderr
     assert "bitbucket.org" not in none.stderr, "a blind origin was still tried"
-    # a matching but unreachable remote -> non-zero + honest message
-    git("-C", str(clone), "remote", "add", "gl", "git@gitlab.example.invalid:x/y.git")
-    bad = run(*gl, env_extra={**env_for(shims), "GIT_SSH_COMMAND": "false"})
+    # a matching but unreachable remote -> non-zero + honest message, never the URL's credentials
+    git("-C", str(clone), "remote", "add", "gl", "https://oauth2:s3cret@gitlab.example.invalid/x/y.git")
+    bad = run(*gl, env_extra={**env_for(shims), "GIT_TERMINAL_PROMPT": "0"})
     assert bad.returncode == 1 and "never works around" in bad.stderr
+    assert "s3cret" not in bad.stderr.splitlines()[-1], bad.stderr
 
 
 @pytest.mark.parametrize("vendor,route,answer,host", [
@@ -2169,6 +2192,10 @@ def test_push_of_a_fork_pr_goes_to_the_forks_push_url(fixture_repo, shims, vendo
     serve(shims, cli, [(route, gone_answer), ("projects/2", {"message": "404 Project Not Found"})])
     gone = run(*args, env_extra=env_for(shims))
     assert gone.returncode == 1 and "could not read which repository" in gone.stderr, gone.stderr
+    if vendor == "gitlab":   # an MR that cannot be read is never taken for a same-project one
+        serve(shims, cli, [(route, (1, "404 Not Found"))])
+        unread = run(*args, env_extra=env_for(shims))
+        assert unread.returncode == 1 and "could not read which repository" in unread.stderr, unread.stderr
 
 
 # ------------------------------------------------------------ react ----

@@ -321,20 +321,22 @@ url_host_path() {
 }
 
 # remote_matches <url> <host> <owner/repo>: the URL reaches that repository on that host. An
-# http(s) remote names the web instance, so its host:port must equal --host (443 and 80 count as
-# unwritten); an ssh or git one names a service port of its own, so hostnames compare without a
-# port. Two more forms count: a local mirror path ending /<host>/<owner>/<repo>, and an ssh host
+# http(s) remote names the web instance, so its host:port must equal --host (an https :443 or an
+# http :80 counts as unwritten); an ssh or git one names a service port of its own, so hostnames
+# compare without a port. Two more forms count: a local mirror path ending /<host>/<owner>/<repo>
+# (<host> with --host's port, if any), and an ssh host
 # alias (git@github-work:o/r, one per account) whose `ssh -G` HostName — read for the URL's own
 # user, from the user's ssh config, nothing contacted — is the host.
 remote_matches() {
-    want=$(printf '%s' "$2" | tr 'A-Z' 'a-z' | sed -E 's~:(443|80)$~~'); want_h=${want%%:*}
+    want=$(printf '%s' "$2" | tr 'A-Z' 'a-z' | sed -E 's~:443$~~'); want_h=${want%%:*}
     want_p=$(printf '%s' "$3" | tr 'A-Z' 'a-z')
     u=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
     if hp=$(url_host_path "$u"); then
         h=${hp%% *}
         [ "${hp#* }" = "$want_p" ] || return 1
         case "$u" in
-            http://*|https://*) [ "$(printf '%s' "$h" | sed -E 's~:(443|80)$~~')" = "$want" ]; return ;;
+            https://*) [ "$(printf '%s' "$h" | sed -E 's~:443$~~')" = "$want" ]; return ;;
+            http://*) [ "$(printf '%s' "$h" | sed -E 's~:80$~~')" = "$want" ]; return ;;
         esac
         h=${h%%:*}
         [ "$h" != "$want_h" ] || return 0
@@ -348,17 +350,18 @@ remote_matches() {
         [ "$(ssh -G ${usr:+-l "$usr"} "$h" 2>/dev/null | sed -n 's/^hostname //p' | tr 'A-Z' 'a-z')" = "$want_h" ]
         return
     fi
-    case "$(printf '%s' "$u" | sed -E 's~/+$~~; s~\.git$~~')" in */"$want_h/$want_p") return 0 ;; esac
+    case "$(printf '%s' "$u" | sed -E 's~/+$~~; s~\.git$~~')" in */"$want/$want_p") return 0 ;; esac
     return 1
 }
 
 # remotes_matching <dir> <host> <owner/repo> [push]: the name of each remote of <dir> that
 # remote_matches, 1 per line, read from the effective URL (insteadOf applied) — the fetch URL, or
-# with `push` the push URL — the endpoint that operation really hits.
+# with `push` EVERY push URL, since `git push` sends to each one.
 remotes_matching() {
     for rn in $(git -C "$1" remote 2>/dev/null); do
-        ru=$(git -C "$1" remote get-url ${4:+--push} "$rn" 2>/dev/null | head -n 1) || continue
-        if remote_matches "$ru" "$2" "$3"; then printf '%s\n' "$rn"; fi
+        urls=$(git -C "$1" remote get-url ${4:+--push --all} "$rn" 2>/dev/null | grep .) || continue
+        printf '%s\n' "$urls" | { while IFS= read -r ru; do remote_matches "$ru" "$2" "$3" || exit 1; done; } \
+            && printf '%s\n' "$rn"
     done
 }
 
@@ -1740,9 +1743,9 @@ cmd_review_range() {
         A=$(git -C "$W" rev-parse --verify --quiet "$A^{commit}" 2>/dev/null || true)
         [ -n "$A" ] && [ "$A" != "$B" ] && git -C "$W" merge-base --is-ancestor "$A" "$B" 2>/dev/null || A=""
     fi
-    printf 'to=%s\nbase=%s\nsince=%s\n' "$B" "$MB" "$A"
-    printf 'whole=%s\n' "$(web_link "$B" "$MB" "$(printf '%.7s' "$B")")"
-    if [ -n "$A" ]; then printf 'new=%s\n' "$(web_link "$B" "$A")"; else printf 'new=\n'; fi
+    WHOLE=$(web_link "$B" "$MB" "$(printf '%.7s' "$B")") || exit 1
+    NEW=""; [ -z "$A" ] || NEW=$(web_link "$B" "$A") || exit 1
+    printf 'to=%s\nbase=%s\nsince=%s\nwhole=%s\nnew=%s\n' "$B" "$MB" "$A" "$WHOLE" "$NEW"
 }
 cmd_marker() {
     parse_args "$@"
@@ -2069,7 +2072,8 @@ pr_head_repo() {
         github) gh api "repos/$OWNER/$REPO/pulls/$N" \
                     | jq -r --arg base "$OWNER/$REPO" 'if .head.repo.id != null and .head.repo.id == .base.repo.id then $base else .head.repo.full_name // "" end' ;;
         gitlab)
-            src=$(gl_mr_cached "$N" | jq -r 'if .source_project_id == .target_project_id then "" else .source_project_id // "" end') || return 1
+            src=$(gl_mr_cached "$N" | jq -r -n 'input | if (.source_project_id | type) != "number" or (.target_project_id | type) != "number" then error("no MR")
+                elif .source_project_id == .target_project_id then "" else .source_project_id end') || return 1
             if [ -z "$src" ]; then printf '%s/%s\n' "$OWNER" "$REPO"
             else glab api "projects/$src" | jq -r '.path_with_namespace // ""'; fi ;;
         bitbucket)
@@ -2096,7 +2100,7 @@ cmd_push() {
     check_ident '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$' "$HR"
     REMOTE=$(find_remote "$D" "$HOST" "$HR" push)
     git -C "$D" push "$REMOTE" "HEAD:$BRANCH" \
-        || die 1 "push to remote '$REMOTE' ($(git -C "$D" remote get-url --push "$REMOTE" 2>/dev/null)) failed — surface this to the user as printed; the plugin never works around credentials or forces."
+        || die 1 "push to remote '$REMOTE' ($HOST $HR) failed — surface this to the user as printed; the plugin never works around credentials or forces."
 }
 
 # ------------------------------------------------------------ selftest ----
@@ -2251,8 +2255,9 @@ Subcommands:
       what this review covers: `to=` S in full · `base=` its merge base with `origin/<B>` · `since=`
       the commit this account's previous plugin review covered, an ancestor of S (else empty;
       `UNKNOWN` account ⇒ empty) · `whole=`
-      markdown link, text S, to the compare view `base...S` (the whole PR) · `new=` markdown link
-      `since...S`, empty when `since` is
+      markdown link, text S, to the compare view `base...S` (the whole PR); `base` empty (no
+      `origin/<B>`, or S is the merge base) ⇒ S's commit page · `new=` markdown link `since...S`,
+      empty when `since` is
   marker --kind finding|reply|claim|report [--comment-id C]
       the marker literal — end every finding/reply with it; `claim` and `report` need C
   data-dir [--repo-dir D] | --set P | --add-root R --dir P | --all

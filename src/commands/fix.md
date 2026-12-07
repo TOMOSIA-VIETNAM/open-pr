@@ -61,7 +61,8 @@ remote + current branch": `git remote -v` && `git branch --show-current` — pwd
 
 **1a.** `<op> locate-repo` → `<repo_dir>` (exit 5 → ask with a CHOICE in plain language, STOP if
 unresolved). `<op> data-dir` → `<data>`; `<memory-dir>` = `<data>/<repo>`, wherever this runs from.
-Then `cd` into `<repo_dir>` — this command EDITS that repo's files ⇒ works from inside.
+Then `cd` into `<repo_dir>`, and `<repo_dir>` = that directory's absolute `pwd` from here on — this
+command EDITS that repo's files ⇒ works from inside.
 
 **1b. Check BOTH at the 1a directory.** Either failing → print that error, STOP COMPLETELY. FORBIDDEN:
 touching any file, proceeding to Step 2.
