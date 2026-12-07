@@ -40,7 +40,7 @@ by Step 9's reporting rule, its bullets and star question once at the end; nothi
 
 `<op> data-dir` → `<data>`, then `<op> settings --repo <repo> --star` → this run's resolved config
 (`core/repo-settings.md` names what each field means). `<vendor>` MUST be reconciled
-(`core/pr-target.md` §2) BEFORE the next call. Then ONE call fetches everything — `<op> context`
+(`core/pr-target.md` §2) BEFORE the next call. Then ONE call fetches everything — `<op> context <target>`
 with `--max-patch-bytes` = `big_file_threshold_kb` × 1024; its `## <label>` sections are what later
 Steps name. Any path "Diff size per file" lists that "Diff"
 lacks is an omitted file → carry to Step 7 as **"Oversized paths"**. "CI checks" stays unfiltered —
@@ -53,11 +53,12 @@ the reviewed repo. Before writing under `<data>` → state `<data>` + `<repo>` i
 
 ## Step 1 — Ephemeral worktree
 
-`<op> checkout` with `--head-sha` = "Head SHA", `--base` = `baseRefName`, `--repo-dir <repo_dir>` →
+`<op> checkout <target>` with `--head-sha` = "Head SHA", `--base` = `baseRefName`, `--repo-dir <repo_dir>` →
 `worktree=<path>`; PR code on disk, main tree untouched, gated to the commit the "Diff" was read at.
 `Read`/`Grep` at `<worktree>/<path>`. Exit 2 ⇒ STOP, print both SHAs + `<worktree>` and that
-`/open-pr:clean` removes it. Exit 3 ⇒ STOP with its stderr. FORBIDDEN: retrying past the script's own
-retry, or comparing against a freshly fetched SHA — that hides the stale diff.
+`/open-pr:clean` removes it. Exit 3 ⇒ STOP with its stderr. Exit 5 ⇒ STOP, say plainly that no remote of
+`<repo_dir>` reaches the PR's repo. FORBIDDEN: retrying past the script's own retry, or comparing against a freshly fetched SHA
+— that hides the stale diff.
 
 Then try `Read`ing `<worktree>/.gitmodules` — every run, never cached. Exists && "Diff" carries
 `Subproject commit` → `Read` `cases/submodule-review.md`.
@@ -199,6 +200,9 @@ read, plus 1 sentence beside the anchor — WHATEVER shape the body takes, the L
 saying a newer commit is unreviewed. FORBIDDEN: anchoring to the checked value — no finding describes
 that tree. Reuse `<commit_id>` in the overview and in Step 9's payload; never fetch it twice.
 
+`<range>` = the `link=` line of `<op> review-range <target> --head-sha <commit_id> --worktree <worktree>
+--base <baseRefName>`, verbatim.
+
 Step 6 ran → apply `re-review.md`'s early-stop gate BEFORE continuing; Step 8/9 may be dropped entirely.
 
 FORBIDDEN in the overview: the agent's own WORK PROCESS (fetches, checkouts, retries, an interruption
@@ -206,16 +210,17 @@ midway) — conclusions only. Also FORBIDDEN: repeating a `comments[]` finding
 or its Fix, already inline at its diff line; say ONLY what is NOT in LINE. A closing summary ("No new
 issues found in this round of changes.") → **bold**, same tier as **LGTM 🌟**.
 
-Every body anchors itself to `<commit_id>`, linked per `<op> commit-url`, and MUST convey that the
-ENTIRE diff was reviewed at that point — never that one commit was. 2 forms: **prose** (the full
-structure below) → a real sentence, not a translated fragment; **bare anchor** → `(commit <link>)`,
-language-neutral already — FORBIDDEN: an English connective like "as of" inside it.
+Every body anchors itself to `<range>` and MUST convey that the changes across it were reviewed —
+`A...B` = the commits from A to B (vi: "… đã được review từ lượt commit `<range>`"), never one commit;
+a lone commit link = the whole PR at that commit. 2 forms:
+**prose** (the full structure below) → a real sentence, not a translated fragment; **bare anchor** →
+`(commit <range>)`, language-neutral already — FORBIDDEN: an English connective like "as of" inside it.
 
 **Body shape** — the 2 reduced shapes:
 
 | FILE | LINE | overview-exclusive¹ | body |
 |---|---|---|---|
-| – | – | – | EXACTLY 1 line: **LGTM 🌟** (commit `<link>`). No `### 🤖【AI REVIEW】Overview` heading, no thanks, no assessment — only a non-empty skipped-files list may follow it |
+| – | – | – | EXACTLY 1 line: **LGTM 🌟** (commit `<range>`). No `### 🤖【AI REVIEW】Overview` heading, no thanks, no assessment — only a non-empty skipped-files list may follow it |
 | – | ≥1 | – | `### 🤖【AI REVIEW】Overview` + the opening line ONLY. DROP every severity heading. A normal outcome ⇒ FORBIDDEN: filler like "good PR"/"reviewed thoroughly"; the LINE comments suffice |
 
 ¹ an Overview item from Step 7, or a non-empty skipped-files list.
@@ -225,8 +230,8 @@ Anything else — ≥1 FILE finding || ≥1 overview-exclusive item — → the 
 ```
 ### 🤖【AI REVIEW】Overview
 Open with a bare thanks + 🙏, ITSELF IN THE OUTPUT LANGUAGE like all prose here (no embellishment like
-"for submitting this PR"/"for the effort"), then state that the ENTIRE SET OF CHANGES WAS REVIEWED AT
-that commit (link per above), then 1 sentence of reply instructions, addressing the reader as "you",
+"for submitting this PR"/"for the effort"), then state that the changes across `<range>` were
+reviewed (per above), then 1 sentence of reply instructions, addressing the reader as "you",
 then the title/prefix note if any. Assessment prose is OPTIONAL, ≤3 sentences, 1 conclusion per sentence
 — never one multi-clause sentence: include it ONLY to carry a conclusion no finding below does. Nothing such ⇒ stop at the title/prefix note.
 

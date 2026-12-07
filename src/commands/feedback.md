@@ -65,7 +65,7 @@ No usable output ⇒ `unknown`.
 `gh` installed && `gh auth status --hostname github.com` succeeds ⇒
 
 ```bash
-gh search issues --repo TOMOSIA-VIETNAM/open-pr --state all --limit 5 "<2-4 keywords from the title>"
+gh search issues --repo TOMOSIA-VIETNAM/open-pr --limit 5 "<2-4 keywords from the title>"
 ```
 
 Either failing ⇒ no search; the draft still goes to the user, and Step 5 takes path B.

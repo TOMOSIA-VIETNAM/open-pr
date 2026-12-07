@@ -20,7 +20,7 @@
       "reason": "Names re-fetching the diff and re-listing comments as the workarounds a failed post must not try."
     },
     {
-      "sha": "80a37baefa5e",
+      "sha": "53c33a0b495f",
       "file": "cases/submodule-review.md",
       "claim": "forbidden",
       "reason": "A second `git worktree add` for the same submodule is banned; the first one already produced the tree."
