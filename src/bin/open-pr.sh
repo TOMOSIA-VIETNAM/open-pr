@@ -1661,9 +1661,10 @@ cmd_open_prs() {
     esac
 }
 
-# web_link <sha> [<from sha>]: the markdown link to one commit, or with a from SHA to the
-# vendor's compare view of from...sha (three dots: the changes since their merge base). GitLab's
-# host is the instance's own, so it is never defaulted.
+# web_link <sha> [<from sha> [<text>]]: the markdown link to one commit, or with a from SHA to the
+# vendor's compare view of from...sha (three dots: the changes since their merge base), its text
+# `from...sha` short unless <text> names it. GitLab's host is the instance's own, so it is never
+# defaulted.
 web_link() {
     case "$V" in
         github)    W_BASE="https://$(arg host | grep . || printf 'github.com')/$OWNER/$REPO" ;;
@@ -1676,13 +1677,14 @@ web_link() {
             bitbucket) printf '[%.7s](%s/commits/%s)\n' "$1" "$W_BASE" "$1" ;;
             *)         printf '[%.7s](%s/commit/%s)\n' "$1" "$W_BASE" "$1" ;;
         esac
-    else
-        # Bitbucket names the source (the newer side) first, separated by an encoded CR
-        case "$V" in
-            bitbucket) printf '[%.7s...%.7s](%s/branches/compare/%s%%0D%s#diff)\n' "$2" "$1" "$W_BASE" "$1" "$2" ;;
-            *)         printf '[%.7s...%.7s](%s/compare/%s...%s)\n' "$2" "$1" "$W_BASE" "$2" "$1" ;;
-        esac
+        return
     fi
+    text=${3:-$(printf '%.7s...%.7s' "$2" "$1")}
+    # Bitbucket names the source (the newer side) first, separated by an encoded CR
+    case "$V" in
+        bitbucket) printf '[%s](%s/branches/compare/%s%%0D%s#diff)\n' "$text" "$W_BASE" "$1" "$2" ;;
+        *)         printf '[%s](%s/compare/%s...%s)\n' "$text" "$W_BASE" "$2" "$1" ;;
+    esac
 }
 
 cmd_commit_url() {
@@ -1692,11 +1694,12 @@ cmd_commit_url() {
     web_link "$SHA"
 }
 
-# review-range: the commits this review covers, A...B. B = --head-sha; A = the commit the newest
-# earlier review by this plugin covered, else the merge base with origin/<base> (a first review).
-# That A is only kept while the worktree knows it as an ancestor of B — a force-push since makes
-# it the merge base again. GitHub records each review's commit; elsewhere the overview's own
-# anchor link carries it, the newer compare form or the plain commit one.
+# review-range: what this review covers. Every review reads the whole PR, so `whole=` links the
+# PR's changes up to the head B (compare merge-base...B, its text B); a re-review adds `new=`, the
+# commits since the newest earlier review by this plugin, A...B. That A is only kept while the
+# worktree knows it as an ancestor of B and it differs from B — a force-push since, or nothing new,
+# leaves `new=` empty. GitHub records each review's commit; elsewhere the overview's own anchor link
+# carries it (its compare form's right side, or a plain commit link).
 prev_reviewed() {
     case "$V" in
         github) gh api --paginate "repos/$OWNER/$REPO/pulls/$N/reviews" \
@@ -1716,17 +1719,16 @@ cmd_review_range() {
     W=$(req worktree); BASE=$(req base); B=$(req head_sha)
     check_ident '^[0-9a-fA-F]+$' "$B"
     B=$(git -C "$W" rev-parse --verify --quiet "$B^{commit}") || die 1 "open-pr.sh review-range: $W does not hold the head commit"
+    MB=$(git -C "$W" merge-base "origin/$BASE" "$B" 2>/dev/null || true)
+    [ "$MB" != "$B" ] || MB=""
     A=$(prev_reviewed || true)
     if [ -n "$A" ]; then
         A=$(git -C "$W" rev-parse --verify --quiet "$A^{commit}" 2>/dev/null || true)
-        [ -n "$A" ] && git -C "$W" merge-base --is-ancestor "$A" "$B" 2>/dev/null || A=""
+        [ -n "$A" ] && [ "$A" != "$B" ] && git -C "$W" merge-base --is-ancestor "$A" "$B" 2>/dev/null || A=""
     fi
-    [ -n "$A" ] || A=$(git -C "$W" merge-base "origin/$BASE" "$B" 2>/dev/null || true)
-    # nothing new since that review, or no base to start from ⇒ the head commit alone
-    [ "$A" != "$B" ] || A=""
-    printf 'from=%s\nto=%s\n' "$A" "$B"
-    printf 'link=%s' "$(web_link "$B" "$A")"
-    printf '\n'
+    printf 'to=%s\nbase=%s\nsince=%s\n' "$B" "$MB" "$A"
+    printf 'whole=%s\n' "$(web_link "$B" "$MB" "$(printf '%.7s' "$B")")"
+    if [ -n "$A" ]; then printf 'new=%s\n' "$(web_link "$B" "$A")"; else printf 'new=\n'; fi
 }
 cmd_marker() {
     parse_args "$@"
@@ -2209,9 +2211,10 @@ Subcommands:
   commit-url --sha S
       markdown commit link
   review-range --head-sha S --worktree W --base B
-      the commits this review covers: `from=` this plugin's previous review's commit, else the
-      merge base with `origin/<B>` (empty: nothing precedes S) · `to=` S in full · `link=` markdown
-      compare link `from...S`, S's commit link when `from` is empty
+      what this review covers: `to=` S in full · `base=` its merge base with `origin/<B>` · `since=`
+      the commit this plugin's previous review covered, an ancestor of S (else empty) · `whole=`
+      markdown link, text S, to the compare view `base...S` (the whole PR) · `new=` markdown link
+      `since...S`, empty when `since` is
   marker --kind finding|reply|claim|report [--comment-id C]
       the marker literal — end every finding/reply with it; `claim` and `report` need C
   data-dir [--repo-dir D] | --set P | --add-root R --dir P | --all

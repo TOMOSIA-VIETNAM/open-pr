@@ -600,8 +600,8 @@ def test_checkout_of_a_submodule_pr_on_another_vendor_uses_that_prs_own_target(s
 
 
 # --------------------------------------------------------- review-range ----
-# The overview anchors itself to the commits it covers: from the commit the previous review of
-# this PR covered (or the merge base on a first review) to the head reviewed, as a compare link.
+# Every review reads the whole PR, so the overview anchors to it — merge-base...head — and a
+# re-review adds the commits new since the previous review, A...head.
 
 @pytest.fixture
 def three_commits(tmp_path):
@@ -628,68 +628,78 @@ def review_range(shims, wt, head, *target):
 
 
 GH = ("--vendor", "github", "--owner", "o", "--repo", "r", "--pr", "5", "--host", "github.com")
+GH_WEB = "https://github.com/o/r"
 
 
 def gh_overview(commit, body="**LGTM 🌟** (commit x)\n\n<!-- bot-review -->", state="COMMENTED"):
     return {"id": 1, "commit_id": commit, "body": body, "state": state, "user": {"login": "bot"}}
 
 
-def test_review_range_first_review_spans_from_the_merge_base(shims, three_commits):
+def test_review_range_first_review_links_the_whole_pr_only(shims, three_commits):
     wt, (c0, c1, c2) = three_commits
-    serve(shims, "gh", [("pulls/5/reviews", [gh_overview(c1, body="a human review", state="COMMENTED")])])
+    serve(shims, "gh", [("pulls/5/reviews", [gh_overview(c1, body="a human review")])])
     got = review_range(shims, wt, c2[:12], *GH)
-    assert got == {"from": c0, "to": c2,
-                   "link": f"[{c0[:7]}...{c2[:7]}](https://github.com/o/r/compare/{c0}...{c2})"}, \
-        "a review this plugin did not post covers nothing for this range"
+    assert got == {"to": c2, "base": c0, "since": "", "new": "",
+                   "whole": f"[{c2[:7]}]({GH_WEB}/compare/{c0}...{c2})"}, \
+        "a review this plugin did not post covers nothing; the whole-PR link names the head"
 
 
-def test_review_range_rereview_spans_from_the_previous_reviews_commit(shims, three_commits):
+def test_review_range_rereview_adds_the_commits_new_since_the_previous_review(shims, three_commits):
     wt, (c0, c1, c2) = three_commits
     serve(shims, "gh", [("pulls/5/reviews", [gh_overview(c1), gh_overview("f" * 40, state="PENDING")])])
     got = review_range(shims, wt, c2, *GH)
-    assert got["from"] == c1 and got["link"].endswith(f"/compare/{c1}...{c2})"), \
+    assert got["whole"] == f"[{c2[:7]}]({GH_WEB}/compare/{c0}...{c2})"
+    assert (got["since"], got["new"]) == (c1, f"[{c1[:7]}...{c2[:7]}]({GH_WEB}/compare/{c1}...{c2})"), \
         "the pending draft is not a review that covered anything yet"
 
 
-def test_review_range_falls_back_to_the_merge_base_after_a_force_push(shims, three_commits):
+@pytest.mark.parametrize("prev", ["e" * 40, "c2"], ids=["force-pushed-away", "nothing-new"])
+def test_review_range_without_a_usable_previous_commit_has_no_new_part(shims, three_commits, prev):
     wt, (c0, c1, c2) = three_commits
-    serve(shims, "gh", [("pulls/5/reviews", [gh_overview("e" * 40)])])
-    assert review_range(shims, wt, c2, *GH)["from"] == c0, "a reviewed commit no longer in the history"
+    serve(shims, "gh", [("pulls/5/reviews", [gh_overview(c2 if prev == "c2" else prev)])])
+    got = review_range(shims, wt, c2, *GH)
+    assert (got["since"], got["new"]) == ("", "")
+    assert got["whole"] == f"[{c2[:7]}]({GH_WEB}/compare/{c0}...{c2})"
 
 
-def test_review_range_with_nothing_new_links_the_head_commit(shims, three_commits):
+def test_review_range_without_a_merge_base_links_the_head_commit(shims, three_commits):
     wt, (c0, c1, c2) = three_commits
-    serve(shims, "gh", [("pulls/5/reviews", [gh_overview(c2)])])
-    assert review_range(shims, wt, c2, *GH) == {
-        "from": "", "to": c2, "link": f"[{c2[:7]}](https://github.com/o/r/commit/{c2})"}
+    serve(shims, "gh", [("pulls/5/reviews", [])])
+    r = run("review-range", *GH, "--head-sha", c2, "--worktree", str(wt), "--base", "gone",
+            env_extra=env_for(shims), check=True)
+    got = dict(l.split("=", 1) for l in r.stdout.splitlines())
+    assert got["base"] == "" and got["whole"] == f"[{c2[:7]}]({GH_WEB}/commit/{c2})"
 
 
 def test_review_range_gitlab_reads_the_previous_overviews_anchor_on_its_own_host(shims, three_commits):
-    """GitLab notes carry no commit: the overview's anchor link names it — a pre-range overview
-    links one commit, a newer one the compare view whose right side was the head reviewed."""
+    """GitLab notes carry no commit: the overview's first anchor link names it — a single-commit
+    link (older overviews), or a compare view whose right side was the head reviewed."""
     wt, (c0, c1, c2) = three_commits
     gl = ("--vendor", "gitlab", "--owner", "g", "--repo", "p", "--pr", "9", "--host", "gitlab.example.co.jp")
-    old = f"### 🤖【AI REVIEW】Overview\nReviewed at [{c1[:7]}](https://gitlab.example.co.jp/g/p/-/commit/{c1}).\n\n<!-- bot-review -->"
+    web = "https://gitlab.example.co.jp/g/p/-"
+    old = f"### 🤖【AI REVIEW】Overview\nReviewed at [{c1[:7]}]({web}/commit/{c1}).\n\n<!-- bot-review -->"
     serve(shims, "glab", [("discussions", [
         {"notes": [{"id": 1, "body": old, "position": None, "system": False}]},
-        {"notes": [{"id": 2, "body": f"see https://gitlab.example.co.jp/g/p/-/commit/{c2}", "position": None, "system": False}]},
+        {"notes": [{"id": 2, "body": f"see {web}/commit/{c2}", "position": None, "system": False}]},
     ])])
     got = review_range(shims, wt, c2, *gl)
-    assert got["from"] == c1 and got["link"] == \
-        f"[{c1[:7]}...{c2[:7]}](https://gitlab.example.co.jp/g/p/-/compare/{c1}...{c2})"
-    new = f"### 🤖【AI REVIEW】Overview\n[{c0[:7]}...{c1[:7]}](https://gitlab.example.co.jp/g/p/-/compare/{c0}...{c1})\n\n<!-- bot-review -->"
+    assert got["whole"] == f"[{c2[:7]}]({web}/compare/{c0}...{c2})"
+    assert got["new"] == f"[{c1[:7]}...{c2[:7]}]({web}/compare/{c1}...{c2})"
+    new = (f"### 🤖【AI REVIEW】Overview\n[{c1[:7]}]({web}/compare/{c0}...{c1}) "
+           f"([{c0[:7]}...{c1[:7]}]({web}/compare/{c0}...{c1}))\n\n<!-- bot-review -->")
     serve(shims, "glab", [("discussions", [{"notes": [{"id": 1, "body": new, "position": None, "system": False}]}])])
-    assert review_range(shims, wt, c2, *gl)["from"] == c1
+    assert review_range(shims, wt, c2, *gl)["since"] == c1
 
 
 def test_review_range_bitbucket_links_its_compare_view(shims, three_commits):
     wt, (c0, c1, c2) = three_commits
-    body = f"**LGTM 🌟** (commit [{c0[:7]}...{c1[:7]}](https://bitbucket.org/w/r/branches/compare/{c1}%0D{c0}#diff))\n\n[bot-review]: #"
+    web = "https://bitbucket.org/w/r"
+    body = f"**LGTM 🌟** (commit [{c1[:7]}]({web}/branches/compare/{c1}%0D{c0}#diff))\n\n[bot-review]: #"
     serve(shims, "curl", [("comments", {"values": [
         {"content": {"raw": body}, "inline": None, "parent": None, "deleted": False}], "next": None})])
     got = review_range(shims, wt, c2[:12], "--vendor", "bitbucket", "--owner", "w", "--repo", "r", "--pr", "7")
-    assert got["from"] == c1 and got["link"] == \
-        f"[{c1[:7]}...{c2[:7]}](https://bitbucket.org/w/r/branches/compare/{c2}%0D{c1}#diff)", \
+    assert got["whole"] == f"[{c2[:7]}]({web}/branches/compare/{c2}%0D{c0}#diff)"
+    assert got["new"] == f"[{c1[:7]}...{c2[:7]}]({web}/branches/compare/{c2}%0D{c1}#diff)", \
         "Bitbucket names the newer side first"
 
 

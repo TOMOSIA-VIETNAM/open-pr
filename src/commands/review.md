@@ -200,8 +200,8 @@ read, plus 1 sentence beside the anchor — WHATEVER shape the body takes, the L
 saying a newer commit is unreviewed. FORBIDDEN: anchoring to the checked value — no finding describes
 that tree. Reuse `<commit_id>` in the overview and in Step 9's payload; never fetch it twice.
 
-`<range>` = the `link=` line of `<op> review-range <target> --head-sha <commit_id> --worktree <worktree>
---base <baseRefName>`, verbatim.
+`<whole>`, `<new>` = the `whole=`, `new=` lines of `<op> review-range <target> --head-sha <commit_id>
+--worktree <worktree> --base <baseRefName>`, verbatim (`<new>` empty on a first review).
 
 Step 6 ran → apply `re-review.md`'s early-stop gate BEFORE continuing; Step 8/9 may be dropped entirely.
 
@@ -210,18 +210,19 @@ midway) — conclusions only. Also FORBIDDEN: repeating a `comments[]` finding
 or its Fix, already inline at its diff line; say ONLY what is NOT in LINE. A closing summary ("No new
 issues found in this round of changes.") → **bold**, same tier as **LGTM 🌟**.
 
-Every body anchors itself to `<range>` — the link EXACTLY ONCE, never its text repeated beside it —
-and MUST convey that the changes across it were reviewed: `A...B` = the commits from A to B (vi:
-"Toàn bộ thay đổi đã được review từ lượt commit <range>."), never one commit; a lone commit link =
-the whole PR at that commit. 2 forms:
-**prose** (the full structure below) → a real sentence, not a translated fragment; **bare anchor** →
-`(commit <range>)`, language-neutral already — FORBIDDEN: an English connective like "as of" inside it.
+Every body anchors itself to `<whole>`: the WHOLE PR was reviewed up to that commit, never one
+commit (vi: "Toàn bộ thay đổi của PR đã được review đến commit <whole>"); `<new>` non-empty ⇒ add
+the part new since the previous review (vi: "(thay đổi mới kể từ lần review trước: <new>)"). Each
+link EXACTLY ONCE, never its text repeated beside it. 2 forms: **prose** (the full structure below)
+→ a real sentence, not a translated fragment; **bare anchor** → `(commit <whole>)`, or `(commit
+<whole>; <new>)` with the "new since the previous review" label in the output language before
+`<new>` — FORBIDDEN: an English connective like "as of" inside it.
 
 **Body shape** — the 2 reduced shapes:
 
 | FILE | LINE | overview-exclusive¹ | body |
 |---|---|---|---|
-| – | – | – | EXACTLY 1 line: **LGTM 🌟** (commit `<range>`). No `### 🤖【AI REVIEW】Overview` heading, no thanks, no assessment — only a non-empty skipped-files list may follow it |
+| – | – | – | EXACTLY 1 line: **LGTM 🌟** + the bare anchor. No `### 🤖【AI REVIEW】Overview` heading, no thanks, no assessment — only a non-empty skipped-files list may follow it |
 | – | ≥1 | – | `### 🤖【AI REVIEW】Overview` + the opening line ONLY. DROP every severity heading. A normal outcome ⇒ FORBIDDEN: filler like "good PR"/"reviewed thoroughly"; the LINE comments suffice |
 
 ¹ an Overview item from Step 7, or a non-empty skipped-files list.
