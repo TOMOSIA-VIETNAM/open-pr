@@ -301,25 +301,91 @@ cmd_context() {
     done
 }
 
+# -------------------------------------------------------------- remotes ----
+# The one reading of a git remote URL — repo-target, locate-repo and find_remote all use it:
+# http(s)://[user@]host[:port]/o/r · ssh|git+ssh|ssh+git|git://[user@]host[:port]/o/r · [user@]host:o/r (scp form).
+# Prints `<host> <path>`: an http(s) port stays on the host (the web host the API answers on), an
+# ssh one is dropped (another service on the same machine); path loses its outer slashes and .git.
+# Exit 2: another scheme; exit 1: no host at all, i.e. a local path.
+url_host_path() {
+    case "$1" in
+        https://*|http://*) hp=${1#*://}; auth=${hp%%/*}; path=${hp#*/}; host=${auth##*@} ;;
+        ssh://*|git+ssh://*|ssh+git://*|git://*) hp=${1#*://}; auth=${hp%%/*}; path=${hp#*/}; host=${auth##*@}; host=${host%%:*} ;;
+        *://*) return 2 ;;
+        /*|.*|*\\*) return 1 ;;
+        *:*) auth=${1%%:*}; path=${1#*:}; host=${auth##*@} ;;
+        *) return 1 ;;
+    esac
+    [ -n "$host" ] || return 1
+    printf '%s %s\n' "$host" "$(printf '%s' "$path" | sed -E 's~^/+~~; s~/+$~~; s~\.git$~~')"
+}
+
+# remote_matches <url> <host> <owner/repo>: the URL reaches that repository on that host. An
+# http(s) remote names the web instance, so its host:port must equal --host (an https :443 or an
+# http :80 counts as unwritten); an ssh or git one names a service port of its own, so hostnames
+# compare without a port. Two more forms count: a local mirror path ending /<host>/<owner>/<repo>
+# (<host> with --host's port, if any), and an ssh host
+# alias (git@github-work:o/r, one per account) whose `ssh -G` HostName — read for the URL's own
+# user, from the user's ssh config, nothing contacted — is the host.
+remote_matches() {
+    want=$(printf '%s' "$2" | tr 'A-Z' 'a-z' | sed -E 's~:443$~~'); want_h=${want%%:*}
+    want_p=$(printf '%s' "$3" | tr 'A-Z' 'a-z')
+    u=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+    rc=0; hp=$(url_host_path "$u") || rc=$?
+    # another scheme (ftps://, rsync://…) is no local path: the mirror suffix below never applies
+    [ "$rc" -ne 2 ] || return 1
+    if [ "$rc" -eq 0 ]; then
+        h=${hp%% *}
+        [ "${hp#* }" = "$want_p" ] || return 1
+        case "$u" in
+            https://*) [ "$(printf '%s' "$h" | sed -E 's~:443$~~')" = "$want" ]; return ;;
+            http://*) [ "$(printf '%s' "$h" | sed -E 's~:80$~~')" = "$want" ]; return ;;
+        esac
+        h=${h%%:*}
+        [ "$h" != "$want_h" ] || return 0
+        case "$u" in git://*) return 1 ;; esac
+        # a bare name only: the remote of a submodule comes from the PR's own .gitmodules
+        printf '%s' "$h" | grep -Eqx '[a-z0-9][a-z0-9._-]*' || return 1
+        command -v ssh >/dev/null 2>&1 || return 1
+        a=${1#*://}; a=${a%%[:/]*}; usr=""
+        case "$a" in *@*) usr=${a%%@*} ;; esac
+        printf '%s' "$usr" | grep -Eqx '([A-Za-z0-9_][A-Za-z0-9._-]*)?' || return 1
+        [ "$(ssh -G ${usr:+-l "$usr"} "$h" 2>/dev/null | sed -n 's/^hostname //p' | tr 'A-Z' 'a-z')" = "$want_h" ]
+        return
+    fi
+    case "$(printf '%s' "$u" | sed -E 's~/+$~~; s~\.git$~~')" in */"$want/$want_p") return 0 ;; esac
+    return 1
+}
+
+# remotes_matching <dir> <host> <owner/repo> [push]: the name of each remote of <dir> that
+# remote_matches, 1 per line, read from the effective URL (insteadOf applied) — the fetch URL, or
+# with `push` EVERY push URL, since `git push` sends to each one.
+remotes_matching() {
+    for rn in $(git -C "$1" remote 2>/dev/null); do
+        urls=$(git -C "$1" remote get-url ${4:+--push --all} "$rn" 2>/dev/null | grep .) || continue
+        printf '%s\n' "$urls" | { while IFS= read -r ru; do remote_matches "$ru" "$2" "$3" || exit 1; done; } \
+            && printf '%s\n' "$rn"
+    done
+}
+
 # ---------------------------------------------------------- locate-repo ----
+# pwd itself, else every git checkout up to 4 levels below it — a workspace holds child repos (or
+# submodules) named anything, often on another vendor than its own remote.
 cmd_locate_repo() {
     parse_args "$@"
     OWNER=$(req owner); REPO=$(req repo); HOST=$(req host)
-    pat=$(printf '%s/%s' "$OWNER" "$REPO" | tr 'A-Z' 'a-z')
-    matches_remote() {
-        git -C "$1" remote -v 2>/dev/null | tr 'A-Z' 'a-z' \
-            | grep -Eq "(https://$HOST/|git@$HOST:)$pat(\.git)?( |\$)"
-    }
-    if matches_remote .; then printf '.\n'; return 0; fi
-    found=""
-    for d in $(find . -maxdepth 4 -type d -iname "$REPO" 2>/dev/null | grep -Ev '/(node_modules|notebooks/review)/' || true); do
-        if matches_remote "$d"; then found="$found$d\n"; fi
-    done
-    count=$(printf '%b' "$found" | grep -c . || true)
+    if [ -n "$(remotes_matching . "$HOST" "$OWNER/$REPO")" ]; then printf '.\n'; return 0; fi
+    # one path per line, read whole: a checkout directory may hold spaces
+    found=$(find . -mindepth 2 -maxdepth 5 -name .git 2>/dev/null | grep -Ev '/(node_modules|notebooks/review|worktrees)/' \
+        | while IFS= read -r g; do
+            d=${g%/.git}
+            if [ -n "$(remotes_matching "$d" "$HOST" "$OWNER/$REPO")" ]; then printf '%s\n' "$d"; fi
+        done)
+    count=$(printf '%s' "$found" | grep -c . || true)
     case "$count" in
-        1) printf '%b' "$found" ;;
-        0) die 5 "no directory here has a git remote matching $OWNER/$REPO" ;;
-        *) err "multiple candidates:"; printf '%b' "$found" >&2; exit 5 ;;
+        1) printf '%s\n' "$found" ;;
+        0) die 5 "no directory here has a git remote matching $HOST $OWNER/$REPO" ;;
+        *) err "multiple candidates:"; printf '%s\n' "$found" >&2; exit 5 ;;
     esac
 }
 
@@ -363,15 +429,11 @@ cmd_repo_target() {
             url=$(git -C "$D" remote get-url "$rs")
         }
     fi
-    # https://[user@]host[:port]/o/r · ssh://[user@]host[:port]/o/r · [user@]host:o/r
-    case "$url" in
-        https://*|http://*) hp=${url#*://}; auth=${hp%%/*}; path=${hp#*/}; host=${auth##*@} ;;
-        ssh://*) hp=${url#ssh://}; auth=${hp%%/*}; path=${hp#*/}; host=${auth##*@}; host=${host%%:*} ;;
-        *://*) die 5 "open-pr.sh repo-target: unsupported remote URL scheme: $url" ;;
-        *:*) auth=${url%%:*}; path=${url#*:}; host=${auth##*@} ;;
+    hp=$(url_host_path "$url") || case $? in
+        2) die 5 "open-pr.sh repo-target: unsupported remote URL scheme: $url" ;;
         *) die 5 "open-pr.sh repo-target: the remote is not a hosted URL: $url" ;;
     esac
-    path=$(printf '%s' "$path" | sed -E 's~^/+~~; s~/+$~~; s~\.git$~~')
+    host=${hp%% *}; path=${hp#* }
     # owner/repo exactly — the only shape target and every other subcommand take
     printf '%s' "$path" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' \
         || die 5 "open-pr.sh repo-target: remote path is not owner/repo: $path"
@@ -386,16 +448,13 @@ cmd_repo_target() {
 }
 
 # ------------------------------------------------------------ checkout ----
-# The remote whose URL matches the PR's host + owner/repo; falls back to origin.
-# A clone can carry one remote per vendor — fetching the PR ref or the base from
-# a blind `origin` hits the wrong host there, and the gate then rejects the tree.
-find_remote() {   # $1 = git dir, $2 = host, $3 = owner/repo
-    h=$(printf '%s' "$2" | tr 'A-Z' 'a-z'); p=$(printf '%s' "$3" | tr 'A-Z' 'a-z')
-    # host then ':' or '/' then owner/repo — covers https://host/o/r, ssh://git@host/o/r,
-    # the scp form git@host:o/r, and a local mirror path ending /host/o/r.
-    git -C "$1" remote -v 2>/dev/null | tr 'A-Z' 'a-z' \
-        | awk -v h="$h" -v p="$p" '$2 ~ ("(https://|@|/)" h "[:/]" p "(\\.git)?$") {print $1; exit}' \
-        | grep . || printf 'origin'
+# The remote whose URL matches the PR's host + owner/repo (remote_matches). A clone can carry one
+# remote per vendor — a blind `origin` fetches or pushes the wrong host there — so no match is an
+# error (exit 5), never a guess.
+find_remote() {   # $1 = git dir, $2 = host, $3 = owner/repo, $4 = push: match the push URL
+    m=$(remotes_matching "$1" "$2" "$3" "${4:-}" | head -n 1)
+    [ -n "$m" ] || die 5 "open-pr.sh: no git remote of $1 points at $2 $3. Add that remote (git remote add <name> <url>), or pass the --host its URL names."
+    printf '%s' "$m"
 }
 
 # Vendor checkout into an existing directory (worktree or submodule checkout).
@@ -484,16 +543,17 @@ cmd_checkout() {
         # into it, gate it, and fetch ITS base ref. Runs inside --worktree.
         W=$(req worktree)
         repo_lock "$W"
-        git -C "$W" submodule update --init -- "$sub"
+        git -C "$W" submodule update --init -- "$sub" >&2
         target="$W/$sub"
         REMOTE=$(find_remote "$target" "$HOST" "$OWNER/$REPO")
     else
         repo_dir=$(req repo_dir)
         data=$(data_dir "$repo_dir")
         target="$data/$REPO/worktrees/pr$N-$$$(awk 'BEGIN{srand();printf "%d", rand()*32768}')"
+        # before the worktree exists: a repo with no remote for this PR leaves nothing behind
+        REMOTE=$(find_remote "$repo_dir" "$HOST" "$OWNER/$REPO")
         repo_lock "$repo_dir"
         git -C "$repo_dir" worktree add "$target" --detach >&2
-        REMOTE=$(find_remote "$repo_dir" "$HOST" "$OWNER/$REPO")
     fi
 
     # The head SHA is content-addressed: already present locally (any earlier
@@ -1622,16 +1682,84 @@ cmd_open_prs() {
     esac
 }
 
+# web_link <sha> [<from sha> [<text>]]: the markdown link to one commit, or with a from SHA to the
+# vendor's compare view of from...sha (three dots: the changes since their merge base), its text
+# `from...sha` short unless <text> names it. GitLab's host is the instance's own, so it is never
+# defaulted.
+web_link() {
+    case "$V" in
+        github)    W_BASE="https://$(arg host | grep . || printf 'github.com')/$OWNER/$REPO" ;;
+        gitlab)    H=$(req host); W_BASE="https://$H/$OWNER/$REPO/-" ;;
+        bitbucket) W_BASE="https://$(arg host | grep . || printf 'bitbucket.org')/$OWNER/$REPO" ;;
+        *) die 1 "open-pr.sh: unknown vendor: $V" ;;
+    esac
+    if [ -z "${2:-}" ]; then
+        case "$V" in
+            bitbucket) printf '[%.7s](%s/commits/%s)\n' "$1" "$W_BASE" "$1" ;;
+            *)         printf '[%.7s](%s/commit/%s)\n' "$1" "$W_BASE" "$1" ;;
+        esac
+        return
+    fi
+    text=${3:-$(printf '%.7s...%.7s' "$2" "$1")}
+    # Bitbucket names the source (the newer side) first, separated by an encoded CR
+    case "$V" in
+        bitbucket) printf '[%s](%s/branches/compare/%s%%0D%s#diff)\n' "$text" "$W_BASE" "$1" "$2" ;;
+        *)         printf '[%s](%s/compare/%s...%s)\n' "$text" "$W_BASE" "$2" "$1" ;;
+    esac
+}
+
 cmd_commit_url() {
     parse_args "$@"
     V=$(req vendor); OWNER=$(req owner); REPO=$(req repo); SHA=$(req sha)
     check_ident '^[0-9a-fA-F]+$' "$SHA"
-    short=$(printf '%.7s' "$SHA")
+    web_link "$SHA"
+}
+
+# review-range: what this review covers. Every review reads the whole PR, so `whole=` links the
+# PR's changes up to the head B (compare merge-base...B, its text B); a re-review adds `new=`, the
+# commits since the newest earlier review this account posted with this plugin, A...B. That A is only kept while the
+# worktree knows it as an ancestor of B and it differs from B — a force-push since, or nothing new,
+# leaves `new=` empty. GitHub records each review's commit; elsewhere the overview's own anchor link
+# carries it (its compare form's right side, or a plain commit link).
+# Only the running account's own overviews count: a developer's self-review with this plugin is not
+# the review this one follows. An account the vendor cannot name (UNKNOWN) ⇒ no previous review;
+# Bitbucket compares account ids, its nicknames are not unique. The newest own overview decides:
+# one whose anchor is gone prints an empty line, so no older overview stands in for it.
+prev_reviewed() {
+    me=$(ctx_account 2>/dev/null || true)
+    case "$me" in ""|UNKNOWN|null) return 0 ;; esac
+    if [ "$V" = bitbucket ]; then
+        me=$(bb_curl "https://api.bitbucket.org/2.0/user?fields=account_id" | jq -r '.account_id // empty' | tr -cd 'A-Za-z0-9:_-')
+        [ -n "$me" ] || return 0
+    fi
     case "$V" in
-        github)    printf '[%s](https://github.com/%s/%s/commit/%s)\n' "$short" "$OWNER" "$REPO" "$SHA" ;;
-        gitlab)    H=$(req host); printf '[%s](https://%s/%s/%s/-/commit/%s)\n' "$short" "$H" "$OWNER" "$REPO" "$SHA" ;;
-        bitbucket) printf '[%s](https://bitbucket.org/%s/%s/commits/%s)\n' "$short" "$OWNER" "$REPO" "$SHA" ;;
-    esac
+        github) gh api --paginate "repos/$OWNER/$REPO/pulls/$N/reviews" \
+                    | jq -r --arg me "$me" "$JQ_MARKED$JQ_OVERVIEW"'.[] | select(.state != "PENDING" and .user.login == $me and (.body // "" | our_overview)) | .commit_id' ;;
+        gitlab) gl_discussions_cached "$N" \
+                    | jq -r --arg me "$me" "$JQ_MARKED$JQ_OVERVIEW$JQ_ANCHOR_SHA"'.[] | .notes[0] | select(.position == null and .system != true and .author.username == $me and (.body // "" | our_overview)) | .body | (anchor_sha // "")' ;;
+        bitbucket) bb_paged "$BB_API/pullrequests/$N/comments?pagelen=100&fields=next,values.content.raw,values.user.account_id,values.inline,values.parent.id,values.deleted" \
+                    "$JQ_MARKED$JQ_OVERVIEW$JQ_ANCHOR_SHA"'.values[] | select(.deleted != true and .inline == null and .parent == null and .user.account_id == "'"$me"'") | .content.raw // "" | select(our_overview) | (anchor_sha // "")' ;;
+    esac | tail -n 1
+}
+# The SHA an overview's anchor names — its first commit or compare link: B of a compare link
+# (from...B; Bitbucket's B%0DA), else the commit's own SHA.
+JQ_ANCHOR_SHA='def anchor_sha: (first(match("/compare/[0-9a-f]{7,40}\\.\\.\\.([0-9a-f]{7,40})|/branches/compare/([0-9a-f]{7,40})%0d|/commits?/([0-9a-f]{7,40})"; "gi")) | [.captures[] | select(.string != null)][0].string) // empty;'
+cmd_review_range() {
+    parse_args "$@"
+    post_init
+    W=$(req worktree); BASE=$(req base); B=$(req head_sha)
+    check_ident '^[0-9a-fA-F]+$' "$B"
+    B=$(git -C "$W" rev-parse --verify --quiet "$B^{commit}") || die 1 "open-pr.sh review-range: $W does not hold the head commit"
+    MB=$(git -C "$W" merge-base "origin/$BASE" "$B" 2>/dev/null || true)
+    [ "$MB" != "$B" ] || MB=""
+    A=$(prev_reviewed || true)
+    if [ -n "$A" ]; then
+        A=$(git -C "$W" rev-parse --verify --quiet "$A^{commit}" 2>/dev/null || true)
+        [ -n "$A" ] && [ "$A" != "$B" ] && git -C "$W" merge-base --is-ancestor "$A" "$B" 2>/dev/null || A=""
+    fi
+    WHOLE=$(web_link "$B" "$MB" "$(printf '%.7s' "$B")") || exit 1
+    NEW=""; [ -z "$A" ] || NEW=$(web_link "$B" "$A") || exit 1
+    printf 'to=%s\nbase=%s\nsince=%s\nwhole=%s\nnew=%s\n' "$B" "$MB" "$A" "$WHOLE" "$NEW"
 }
 cmd_marker() {
     parse_args "$@"
@@ -1950,20 +2078,43 @@ cmd_stacks() {
 }
 
 # ---------------------------------------------------------------- push ----
-# HEAD:branch to the remote matching the PR's host — a blind `origin` on a
-# multi-remote clone pushes one vendor's PR to another vendor's repository.
+# The repository the PR's branch lives in, `owner/repo`: the base repository as the target names it
+# (the vendor's own name of a renamed repo would miss the remote it was matched by), or a fork.
+# Empty when the vendor no longer knows it (a deleted fork).
+pr_head_repo() {
+    case "$V" in
+        github) gh api --hostname "$HOST" "repos/$OWNER/$REPO/pulls/$N" \
+                    | jq -r --arg base "$OWNER/$REPO" 'if .head.repo.id != null and .head.repo.id == .base.repo.id then $base else .head.repo.full_name // "" end' ;;
+        gitlab)
+            src=$(gl_mr_cached "$N" | jq -r -n 'input | if (.source_project_id | type) != "number" or (.target_project_id | type) != "number" then error("no MR")
+                elif .source_project_id == .target_project_id then "" else .source_project_id end') || return 1
+            if [ -z "$src" ]; then printf '%s/%s\n' "$OWNER" "$REPO"
+            else glab api "projects/$src" | jq -r '.path_with_namespace // ""'; fi ;;
+        bitbucket)
+            bb_curl "$BB_API/pullrequests/$N?fields=source.repository.full_name,source.repository.uuid,destination.repository.uuid" \
+                | jq -r --arg base "$OWNER/$REPO" 'if .source.repository.uuid != null and .source.repository.uuid == .destination.repository.uuid then $base else .source.repository.full_name // "" end' ;;
+    esac
+}
+
+# HEAD:branch to the remote whose push URL is the PR's own branch repository on the PR's host — a
+# blind `origin` on a multi-remote clone pushes one vendor's PR to another vendor's repository, and
+# the base repository of a fork PR is not where its branch lives.
 cmd_push() {
     parse_args "$@"
-    V=$(req vendor); OWNER=$(req owner); REPO=$(req repo); BRANCH=$(req branch)
+    post_init
+    BRANCH=$(req branch)
     check_ident '^[A-Za-z0-9._/-]+$' "$BRANCH"
     D=$(arg dir); [ -n "$D" ] || D=.
     HOST=$(arg host)
     if [ -z "$HOST" ]; then
         case "$V" in github) HOST=github.com ;; gitlab) HOST=gitlab.com ;; bitbucket) HOST=bitbucket.org ;; esac
     fi
-    REMOTE=$(find_remote "$D" "$HOST" "$OWNER/$REPO")
+    HR=$(pr_head_repo) || HR=""
+    [ -n "$HR" ] || die 1 "open-pr.sh push: could not read which repository PR #$N's branch lives in (a deleted fork has none) — surface this to the user as printed."
+    check_ident '^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+$' "$HR"
+    REMOTE=$(find_remote "$D" "$HOST" "$HR" push)
     git -C "$D" push "$REMOTE" "HEAD:$BRANCH" \
-        || die 1 "push to remote '$REMOTE' ($(git -C "$D" remote get-url "$REMOTE" 2>/dev/null)) failed — surface this to the user as printed; the plugin never works around credentials or forces."
+        || die 1 "push to remote '$REMOTE' ($HOST $HR) failed — surface this to the user as printed; the plugin never works around credentials or forces."
 }
 
 # ------------------------------------------------------------ selftest ----
@@ -2063,10 +2214,11 @@ usage: open-pr.sh <subcommand> [--option value ...]
        open-pr.sh --help
 
 Common options:
-  `--vendor V` on every vendor-shaped subcommand (`marker` and `commit-url` included — NOT
-  `target`/`locate-repo`/`data-dir`/`find-memory`/`settings`/`star`/`stacks`/`verify-line`);
-  `--owner O --repo R --pr N` on every networked one (`account`: no `--pr`); `--host H` where
-  self-hostable.
+  `<target>` = `--vendor V --owner O --repo R --pr N --host H` as `target` printed them
+  (`pull_number` → `--pr`; a submodule PR: its own). Every vendor-shaped subcommand takes it WHOLE,
+  whatever flags a Step writes beside it —
+  NOT `target`/`locate-repo`/`data-dir`/`find-memory`/`settings`/`star`/`stacks`/`verify-line`.
+  No `--host` ⇒ the vendor's public host.
 
 Subcommands:
   target <url>
@@ -2076,10 +2228,12 @@ Subcommands:
       Default `info,head,files,sizes,diff,commits,comments,ci`; also `reviews,account,threads`.
       `--max-patch-bytes` required with `diff` — omission happens inside the call, never post-hoc
   locate-repo --owner O --repo R --host H
-      `<repo_dir>` whose git remote matches
+      `<repo_dir>`: pwd, else the one git checkout ≤4 levels below with a remote reaching H's O/R
+      (any URL form, an ssh Host alias of H)
   checkout --head-sha S --base B (--repo-dir D | --worktree W --submodule-path P)
       main: worktree add + PR checkout; submodule: init THAT path + checkout into it. Gates the tree
-      against S (one retry), fetches `origin/<B>` by explicit refspec. Prints `worktree=…`. One per
+      against S (one retry), fetches `origin/<B>` by explicit refspec; no remote matches the PR's
+      host + repo ⇒ exit 5, before any worktree. Prints `worktree=…`. One per
       repo at a time: waits `--lock-timeout` s (120), then exit 1
   verify-line --worktree W --path P --line N --side LEFT|RIGHT --base B
       print that line's REAL content (LEFT = merge-base blob) or `UNCONFIRMABLE <reason>` — the
@@ -2102,14 +2256,22 @@ Subcommands:
   resolve --thread-id T
       resolve a review thread
   push --branch B [--dir D]
-      `HEAD:B` to the remote matching the PR's host — never a blind `origin`. Failure is printed and
-      STOPS the flow; the plugin never works around credentials
+      `HEAD:B` to the remote whose push URL is the PR's branch repository (a fork PR: the fork) on
+      the PR's host — never a blind `origin` (none ⇒ exit 5).
+      Failure is printed and STOPS the flow; the plugin never works around credentials
   react --comment-id C --emoji E [--kind line|top]
       `top` = conversation comment. `NO-EQUIVALENT` on Bitbucket
   account
       login name, or `UNKNOWN` (marker-only detection)
   commit-url --sha S
-      markdown commit link, for the anchor
+      markdown commit link
+  review-range --head-sha S --worktree W --base B
+      what this review covers: `to=` S in full · `base=` its merge base with `origin/<B>` · `since=`
+      the commit this account's previous plugin review covered, an ancestor of S (else empty;
+      `UNKNOWN` account ⇒ empty) · `whole=`
+      markdown link, text S, to the compare view `base...S` (the whole PR); `base` empty (no
+      `origin/<B>`, or S is the merge base) ⇒ S's commit page · `new=` markdown link `since...S`,
+      empty when `since` is
   marker --kind finding|reply|claim|report [--comment-id C]
       the marker literal — end every finding/reply with it; `claim` and `report` need C
   data-dir [--repo-dir D] | --set P | --add-root R --dir P | --all
@@ -2200,7 +2362,7 @@ Exit codes:
   2  head-SHA gate failed after its one retry
   3  vendor checkout error (e.g. force-push)
   4  invalid PR URL or value
-  5  repo dir unresolvable
+  5  repo dir unresolvable, or no remote there matches the PR's repo
   6  missing credentials
   7  `<data>` not set for that location
   8  `post`: a pending review of yours is already on the PR; nothing posted
@@ -2249,6 +2411,7 @@ case "$sub" in
     report)       cmd_report "$@" ;;
     account)      cmd_account "$@" ;;
     commit-url)   cmd_commit_url "$@" ;;
+    review-range) cmd_review_range "$@" ;;
     marker)       cmd_marker "$@" ;;
     data-dir)     cmd_data_dir "$@" ;;
     find-memory)  cmd_find_memory "$@" ;;

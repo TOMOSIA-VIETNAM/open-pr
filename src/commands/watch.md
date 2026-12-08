@@ -39,7 +39,7 @@ other repo's memory; a repo missing from its data dir is reported (below), never
 | ≥2 | MULTI-SELECT, option `owner/repo · vendor (remote <remote>) — <dir>`; order: bootstrapped (each `(Recommended)`), then the `dir` holding pwd, then latest commit. Over the option cap ⇒ option 1 = every bootstrapped line at once (named), then the top ones; the rest by typing their names |
 
 The chosen lines are the **watched set**; every `<watch>` call for one takes `--repo-dir <dir>
---remote <remote>`. Per watched repo, by its `settings`:
+--remote <remote>`, every `<op>` call `<target>` = that line's vendor, owner, repo, host + `--pr N`. Per watched repo, by its `settings`:
 
 | settings say | do |
 |---|---|
@@ -107,9 +107,9 @@ Per trigger `{"event":"trigger",…}` (`pr` = N):
    ⇒ notify `question` (who asked what, `--focus pr`), never a reply; unsure ⇒ 1 chat line, nothing else.
 3. Notify now, before any session opens: `<watch> status --pr N --role review` lists one ⇒ `re_review`, else
    `review_started`. `<watch> paths --pr N` → `prompts=`, `status_file=`.
-4. Claim — the reply is the lock across machines. `<op> context … --sections head` → head SHA;
-   `<op> commit-url --sha <it>` → link; `Write` `<prompts>/pr-N.claim.md` = "taking a look
-   (commit <link>)" in the language of the `body` (a look, not a verdict: the dev may not have pushed); `<op> claim --vendor … --owner … --repo … --pr N
+4. Claim — the reply is the lock across machines. `<op> context <target> --sections head` → head SHA;
+   `<op> commit-url <target> --sha <it>` → link; `Write` `<prompts>/pr-N.claim.md` = "taking a look
+   (commit <link>)" in the language of the `body` (a look, not a verdict: the dev may not have pushed); `<op> claim <target>
    --comment-id <comment_id> --kind <kind> --body-file <it>` (+ `--thread-id <thread_id>` when set).
    `claimed` ⇒ go on; `taken <login>` ⇒ 1 chat line (who has it), nothing else; exit ≠ 0 ⇒ its stderr
    in chat, nothing else.
@@ -155,10 +155,10 @@ Per `{"event":"session",…}` (it carries `open`; `role: fix` ⇒ `cases/watch-f
 | `answered` | notify `posted` ("answered #N"); 1 chat line |
 
 Report — on `posted` only (a draft once rewritten to it), no other state: `Write` `<prompts>/pr-N.report.md`
-in the claim's language: posted (commit `<op> commit-url --sha <status file commit>`): counts as
+in the claim's language: posted (commit `<op> commit-url <target> --sha <status file commit>`): counts as
 "notify" words them + ` — <status file's `review_url`>` (empty ⇒ no link). `<op> report
 --body-file <it>` + `<request thread>`; none ⇒ no report. `reported` = done before. `<request thread>` =
-the event's `request`, else what `<op> last-claim … --pr N` prints, as `--comment-id`, `--kind`,
+the event's `request`, else what `<op> last-claim <target>` prints, as `--comment-id`, `--kind`,
 `--thread-id` when not null.
 
 Status file `lessons` non-empty ⇒ offer each (log / skip); logged ⇒ `setup/lesson.md`.

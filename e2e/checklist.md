@@ -33,7 +33,10 @@ Then check the mechanics:
 - [ ] the chat message after posting is ≤3 sentences with the link and the counts, and repeats NO
       finding text
 - [ ] a lesson proposal arrives as a CHOICE with `(Recommended)` on one option, not a prose question
-- [ ] with `output_language` non-English, the anchor reads `(commit <link>)` — no "as of"
+- [ ] with `output_language` non-English, the bare anchor reads `(commit <whole>)` — no "as of"
+- [ ] the anchor says the whole PR was reviewed up to the head, its link opening the compare view
+      merge-base...head (the second, new-since-the-previous-review link needs a new commit between
+      two reviews — `test_review_range_*` in `tests/test_cli.py` own it)
 
 - [ ] exactly ONE review posted, not several
 - [ ] `.py` got BOTH `python` and `agent-instructions` criteria applied — i.e. the mutable-default row

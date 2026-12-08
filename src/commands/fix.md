@@ -48,7 +48,7 @@ guessing past it.
 
 ## Context
 
-`<op> context --sections info,head,comments,reviews,account,threads` — labels "PR info", "Head SHA",
+`<op> context <target> --sections info,head,comments,reviews,account,threads` — labels "PR info", "Head SHA",
 "Old comments", "Reviews", "Account", "Review threads". Plus 2 plain `git` commands, label "Git
 remote + current branch": `git remote -v` && `git branch --show-current` — pwd may be no repo (exit
 128) or the wrong one; not fatal, Step 1 re-checks at the 1a directory.
@@ -61,7 +61,8 @@ remote + current branch": `git remote -v` && `git branch --show-current` — pwd
 
 **1a.** `<op> locate-repo` → `<repo_dir>` (exit 5 → ask with a CHOICE in plain language, STOP if
 unresolved). `<op> data-dir` → `<data>`; `<memory-dir>` = `<data>/<repo>`, wherever this runs from.
-Then `cd` into `<repo_dir>` — this command EDITS that repo's files ⇒ works from inside.
+Then `cd` into `<repo_dir>`, and `<repo_dir>` = that directory's absolute `pwd` from here on — this
+command EDITS that repo's files ⇒ works from inside.
 
 **1b. Check BOTH at the 1a directory.** Either failing → print that error, STOP COMPLETELY. FORBIDDEN:
 touching any file, proceeding to Step 2.
@@ -72,10 +73,10 @@ touching any file, proceeding to Step 2.
    prefix-matches "Head SHA" ⇒ fix there (DETACHED is normal). Anything else — wrong branch, stale
    tip, stale worktree — ⇒ ONE CHOICE per `core/guardrails.md`. A checkout THIS session already
    established that prefix-matches "Head SHA" ⇒ `Use the session's checkout at <path> (Recommended)`
-   heads the options; else the recommendation is
-   `Fix in a fresh worktree (Recommended)` — `<op> checkout` (the worktree lands under `<data>`),
-   gates it to "Head SHA"; the user's own branch/tree stays untouched; `cd` into the printed
-   worktree, continue there — vs stop-and-checkout yourself, printing:
+   heads the options — chosen ⇒ `<repo_dir>` = that path, `cd` into it; else the recommendation is
+   `Fix in a fresh worktree (Recommended)` — `<op> checkout <target>` with `--head-sha` = "Head SHA",
+   `--base <baseRefName> --repo-dir <repo_dir>` (the worktree lands under `<data>`), gates it; the user's own branch/tree stays untouched; `<repo_dir>` = its printed `worktree=`
+   from here on, `cd` into it — vs stop-and-checkout yourself, printing:
    ```
    ❌ Current branch (`<current branch>`) doesn't match the PR's branch (`<headRefName>`). Check
       out the correct branch `<headRefName>` and call this again.
@@ -168,9 +169,10 @@ signal (e.g. the repo's recent `git log`), else
 
 ## Step 9 — Push
 
-`<push>` = `<op> push --branch <headRefName> --dir <repo_dir>`, on a branch and detached alike — the
-remote is matched to the PR's host, never a blind `origin`. It failing ⇒ report its stderr as printed,
-STOP. FORBIDDEN: retrying with other credentials or remotes.
+`<push>` = `<op> push <target> --branch <headRefName> --dir <repo_dir>`, on a branch and detached alike —
+the script picks the remote, never a blind `origin`. It failing (exit 5: no remote pushes to the PR's
+branch repository on its host — a fork PR's is the fork) ⇒ report its stderr as printed, STOP.
+FORBIDDEN: retrying with other credentials or remotes.
 
 - **`auto_push: false`** (default) → STOP at local, tell the dev in 1 short sentence ("Fixed +
   committed locally. Say 'push' when you want me to push it up + reply."). The dev expresses the INTENT

@@ -94,6 +94,7 @@ ROLES = {
     "case-data-dir": ["cases/data-dir.md"],
     "case-memory-not-found": ["cases/memory-not-found.md"],
     "case-self-repair": ["cases/self-repair.md"],
+    "case-no-grep": ["cases/no-grep.md"],
     "tpl-rails": ["templates/rails.md"],
     "tpl-vue": ["templates/vue.md"],
     "tpl-nodejs": ["templates/nodejs.md"],

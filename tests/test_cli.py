@@ -332,8 +332,10 @@ def test_pr_ref_rejects_what_it_cannot_read(url):
 
 @pytest.fixture
 def fixture_repo(tmp_path):
-    """An `origin` bare repo with main + a PR ref, and a clone standing on main."""
-    origin = tmp_path / "origin.git"
+    """An `origin` bare repo with main + a PR ref, and a clone standing on main. Its path ends in
+    github.com/o/r — a local mirror of the PR's repository, the remote checkout must find."""
+    origin = tmp_path / "remotes" / "github.com" / "o" / "r.git"
+    origin.parent.mkdir(parents=True)
     work = tmp_path / "seed"
     work.mkdir()
     g = lambda *a, cwd=work: subprocess.run(
@@ -356,7 +358,7 @@ def fixture_repo(tmp_path):
                    capture_output=True, check=True)
     clone = tmp_path / "clone"
     subprocess.run(["git", "clone", str(origin), str(clone)], capture_output=True, check=True)
-    return {"clone": clone, "head": head, "tmp": tmp_path}
+    return {"clone": clone, "head": head, "tmp": tmp_path, "origin": origin}
 
 
 def test_checkout_gates_and_fetches_the_base_ref(fixture_repo, data_dir):
@@ -432,6 +434,351 @@ def test_checkout_accepts_a_short_head_sha_prefix(fixture_repo):
             "--repo-dir", str(fixture_repo["clone"]), "--head-sha", fixture_repo["head"][:12],
             "--base", "main", cwd=fixture_repo["tmp"], check=True)
     assert dict(l.split("=", 1) for l in r.stdout.splitlines())["head"] == fixture_repo["head"]
+
+
+# ------------------------------------------------------------- remotes ----
+# One matcher decides which remote reaches the PR's repository — locate-repo, checkout and push
+# all use it. A workspace often holds child repos on another vendor than its own remote, and a
+# self-hosted GitLab is reached over ssh:// on its own port.
+
+def git(*a, cwd=None, env=None):
+    return subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, check=True,
+                          env={**os.environ, **(env or {})}).stdout.strip()
+
+
+SSH_ALIAS = """printf '%s\\n' "$*" >> "$SSH_LOG"
+[ "$1" = -G ] || exit 255
+shift; usr=local; [ "$1" = -l ] && { usr=$2; shift 2; }
+case "$1/$usr" in gitlab-work/*|review-alias/git) echo "hostname gitlab.example.co.jp" ;; *) echo "hostname $1" ;; esac
+"""
+
+
+@pytest.fixture
+def ssh_alias(tmp_path):
+    """An `ssh` that only answers -G the way OpenSSH reads ~/.ssh/config: gitlab-work is an alias
+    of gitlab.example.co.jp, review-alias too but only for user git (`Match originalhost
+    review-alias user git`), any other name resolves to itself. Every call is logged."""
+    d = tmp_path / "sshbin"
+    d.mkdir()
+    log = tmp_path / "ssh.log"
+    make_shim(d, "ssh", SSH_ALIAS)
+    return {"PATH": f"{d}{os.pathsep}{os.environ['PATH']}", "SSH_LOG": str(log)}, log
+
+
+@pytest.mark.parametrize("url,host,hit", [
+    ("https://gitlab.example.co.jp/g/p.git", "gitlab.example.co.jp", True),
+    ("http://gitlab.example.co.jp/g/p", "gitlab.example.co.jp", True),
+    ("https://oauth2:tok@gitlab.example.co.jp:8443/g/p.git", "gitlab.example.co.jp:8443", True),
+    ("https://gitlab.example.co.jp:9443/g/p.git", "gitlab.example.co.jp:8443", False),
+    ("https://gitlab.example.co.jp:8443/g/p.git", "gitlab.example.co.jp", False),
+    ("https://gitlab.example.co.jp:443/g/p.git", "gitlab.example.co.jp", True),
+    ("http://gitlab.example.co.jp:80/g/p", "gitlab.example.co.jp", True),
+    ("https://gitlab.example.co.jp:80/g/p.git", "gitlab.example.co.jp", False),
+    ("/srv/mirrors/gitlab.example.co.jp:8443/g/p.git", "gitlab.example.co.jp:8443", True),
+    ("/srv/mirrors/gitlab.example.co.jp/g/p.git", "gitlab.example.co.jp:8443", False),
+    ("ssh://git@gitlab.example.co.jp:2222/g/p.git", "gitlab.example.co.jp", True),
+    ("ssh://git@gitlab.example.co.jp:2222/g/p.git", "gitlab.example.co.jp:8443", True),
+    ("ssh://git@gitlab.example.co.jp/g/p", "gitlab.example.co.jp", True),
+    ("git@gitlab.example.co.jp:g/p.git", "gitlab.example.co.jp", True),
+    ("git@GitLab.Example.co.jp:G/P.git", "gitlab.example.co.jp", True),
+    ("git@gitlab-work:g/p.git", "gitlab.example.co.jp", True),
+    ("ssh://git@gitlab-work:2222/g/p.git", "gitlab.example.co.jp", True),
+    ("git@review-alias:g/p.git", "gitlab.example.co.jp", True),
+    ("ssh://git@review-alias/g/p.git", "gitlab.example.co.jp", True),
+    ("other@review-alias:g/p.git", "gitlab.example.co.jp", False),
+    ("-lx@review-alias:g/p.git", "gitlab.example.co.jp", False),
+    ("https://gitlab-work/g/p.git", "gitlab.example.co.jp", False),
+    ("git@gitlab-other:g/p.git", "gitlab.example.co.jp", False),
+    ("git@gitlab.example.co.jp:g/p-other.git", "gitlab.example.co.jp", False),
+    ("git@gitlabXexample.co.jp:g/p.git", "gitlab.example.co.jp", False),
+    ("git@gitlab.com:g/p.git", "gitlab.example.co.jp", False),
+    ("-oProxyCommand=touch:g/p", "gitlab.example.co.jp", False),
+    ("git+ssh://git@gitlab.example.co.jp/g/p.git", "gitlab.example.co.jp", True),
+    ("ssh+git://git@gitlab.example.co.jp:2222/g/p.git", "gitlab.example.co.jp", True),
+    ("ftps://mirror.example/gitlab.example.co.jp/g/p.git", "gitlab.example.co.jp", False),
+    ("rsync://mirror.example/gitlab.example.co.jp/g/p", "gitlab.example.co.jp", False),
+])
+def test_locate_repo_matches_every_remote_url_form(tmp_path, ssh_alias, url, host, hit):
+    env, log = ssh_alias
+    d = tmp_path / "w"
+    git("init", "-q", str(d))
+    git("-C", str(d), "config", "remote.origin.url", url)   # `remote add` refuses a leading dash
+    r = run("locate-repo", "--owner", "g", "--repo", "p", "--host", host, cwd=d, env_extra=env)
+    if hit:
+        assert (r.returncode, r.stdout) == (0, ".\n"), r.stderr
+    else:
+        assert r.returncode == 5 and r.stdout == "", r.stderr
+        assert "g/p" in r.stderr and host in r.stderr, "the miss must name the host and repository"
+    assert "proxycommand" not in (log.read_text().lower() if log.exists() else ""), \
+        "a host read from a remote URL reached ssh as an option"
+
+
+def test_locate_repo_finds_a_child_repo_on_another_vendor_in_a_workspace(tmp_path):
+    """The workspace's own remote is on GitHub; the PR is a self-hosted GitLab MR of a child repo
+    whose directory is not named after the repository."""
+    ws = tmp_path / "ws"
+    git("init", "-q", str(ws))
+    git("-C", str(ws), "remote", "add", "origin", "git@github.com:o/ws.git")
+    child = ws / "services" / "api-server"
+    git("init", "-q", str(child))
+    git("-C", str(child), "remote", "add", "origin", "ssh://git@gitlab.example.co.jp:2222/g/p.git")
+    other = ws / "services" / "web"
+    git("init", "-q", str(other))
+    git("-C", str(other), "remote", "add", "origin", "git@gitlab.example.co.jp:g/web.git")
+    args = ("locate-repo", "--owner", "g", "--repo", "p", "--host", "gitlab.example.co.jp")
+    assert run(*args, cwd=ws, check=True).stdout == "./services/api-server\n"
+    assert run("locate-repo", "--owner", "o", "--repo", "ws", "--host", "github.com",
+               cwd=ws, check=True).stdout == ".\n"
+    spaced = ws / "Product API"
+    git("init", "-q", str(spaced))
+    git("-C", str(spaced), "remote", "add", "origin", "git@gitlab.example.co.jp:g/api.git")
+    assert run("locate-repo", "--owner", "g", "--repo", "api", "--host", "gitlab.example.co.jp",
+               cwd=ws, check=True).stdout == "./Product API\n", "a checkout path with a space is one path"
+    dup = ws / "old" / "p-copy"
+    git("init", "-q", str(dup))
+    git("-C", str(dup), "remote", "add", "origin", "https://gitlab.example.co.jp/g/p.git")
+    two = run(*args, cwd=ws)
+    assert two.returncode == 5 and "api-server" in two.stderr and "p-copy" in two.stderr
+
+
+def test_checkout_of_a_self_hosted_gitlab_mr_uses_its_ssh_remote_with_a_port(fixture_repo):
+    """With --host, the remote reached over ssh:// on port 2222 is the one fetched; the gitlab.com
+    remote of the same path — what a missing --host defaults to — is never touched."""
+    clone = fixture_repo["clone"]
+    git("-C", str(clone), "remote", "set-url", "origin", "git@gitlab.com:g/p.git")
+    git("-C", str(clone), "remote", "add", "corp", "ssh://git@gitlab.example.co.jp:2222/g/p.git")
+    git("-C", str(clone), "fetch", "-q", str(fixture_repo["origin"]), "refs/pull/5/head")
+    r = run("checkout", "--vendor", "gitlab", "--owner", "g", "--repo", "p", "--pr", "4",
+            "--host", "gitlab.example.co.jp", "--repo-dir", str(clone),
+            "--head-sha", fixture_repo["head"], "--base", "main",
+            cwd=fixture_repo["tmp"], env_extra={"GIT_SSH_COMMAND": "false"}, check=True)
+    assert dict(l.split("=", 1) for l in r.stdout.splitlines())["head"] == fixture_repo["head"]
+    assert "could not fetch corp/main" in r.stderr, r.stderr
+
+
+def test_checkout_with_no_remote_for_the_pr_exits_5_and_leaves_no_worktree(fixture_repo, data_dir):
+    r = run("checkout", "--vendor", "gitlab", "--owner", "g", "--repo", "p", "--pr", "4",
+            "--host", "gitlab.example.co.jp", "--repo-dir", str(fixture_repo["clone"]),
+            "--head-sha", fixture_repo["head"], "--base", "main", cwd=fixture_repo["tmp"])
+    assert r.returncode == 5 and "gitlab.example.co.jp g/p" in r.stderr, r.stderr
+    assert not (data_dir / "p" / "worktrees").exists(), "a worktree was created before the remote was known"
+    assert len(git("-C", str(fixture_repo["clone"]), "worktree", "list").splitlines()) == 1
+
+
+@pytest.fixture
+def submodule_on_gitlab(tmp_path):
+    """A GitHub PR (o/r #5) bumping submodule `lib`, whose repository g/sub lives on a self-hosted
+    GitLab, to the head of MR !3 there. Both remotes are local mirrors named after host/owner/repo."""
+    allow = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.file.allow", "GIT_CONFIG_VALUE_0": "always"}
+    g = lambda *a, cwd: git("-c", "user.email=t@t", "-c", "user.name=t", *a, cwd=cwd, env=allow)
+    sub_seed = tmp_path / "sub-seed"
+    sub_seed.mkdir()
+    g("init", "-q", "-b", "main", cwd=sub_seed)
+    (sub_seed / "s.txt").write_text("one\n")
+    g("add", "s.txt", cwd=sub_seed)
+    g("commit", "-qm", "sub base", cwd=sub_seed)
+    g("checkout", "-qb", "feature", cwd=sub_seed)
+    (sub_seed / "s.txt").write_text("two\n")
+    g("commit", "-qam", "sub change", cwd=sub_seed)
+    mr_head = g("rev-parse", "HEAD", cwd=sub_seed)
+    sub_bare = tmp_path / "remotes" / "gitlab.example.co.jp" / "g" / "sub.git"
+    sub_bare.parent.mkdir(parents=True)
+    g("clone", "-q", "--bare", str(sub_seed), str(sub_bare), cwd=tmp_path)
+    g("update-ref", "refs/merge-requests/3/head", mr_head, cwd=sub_bare)
+    sup_seed = tmp_path / "sup-seed"
+    sup_seed.mkdir()
+    g("init", "-q", "-b", "main", cwd=sup_seed)
+    g("submodule", "add", "-q", "-b", "main", str(sub_bare), "lib", cwd=sup_seed)
+    g("commit", "-qm", "add lib", cwd=sup_seed)
+    g("checkout", "-qb", "bump", cwd=sup_seed)
+    g("checkout", "-q", mr_head, cwd=sup_seed / "lib")
+    g("add", "lib", cwd=sup_seed)
+    g("commit", "-qm", "bump lib", cwd=sup_seed)
+    pr_head = g("rev-parse", "HEAD", cwd=sup_seed)
+    sup_bare = tmp_path / "remotes" / "github.com" / "o" / "r.git"
+    sup_bare.parent.mkdir(parents=True)
+    g("clone", "-q", "--bare", str(sup_seed), str(sup_bare), cwd=tmp_path)
+    g("update-ref", "refs/pull/5/head", pr_head, cwd=sup_bare)
+    clone = tmp_path / "clone"
+    g("clone", "-q", str(sup_bare), str(clone), cwd=tmp_path)
+    return {"clone": clone, "pr_head": pr_head, "mr_head": mr_head, "tmp": tmp_path, "env": allow}
+
+
+def test_checkout_of_a_submodule_pr_on_another_vendor_uses_that_prs_own_target(submodule_on_gitlab):
+    f = submodule_on_gitlab
+    main = run("checkout", "--vendor", "github", "--owner", "o", "--repo", "r", "--pr", "5",
+               "--host", "github.com", "--repo-dir", str(f["clone"]), "--head-sha", f["pr_head"],
+               "--base", "main", cwd=f["tmp"], env_extra=f["env"], check=True)
+    wt = dict(l.split("=", 1) for l in main.stdout.splitlines())["worktree"]
+    sub = ("checkout", "--vendor", "gitlab", "--repo", "sub", "--pr", "3", "--host", "gitlab.example.co.jp",
+           "--worktree", wt, "--submodule-path", "lib", "--head-sha", f["mr_head"], "--base", "main")
+    r = run(*sub, "--owner", "g", cwd=f["tmp"], env_extra=f["env"], check=True)
+    vals = dict(l.split("=", 1) for l in r.stdout.splitlines())
+    assert vals["worktree"] == f"{wt}/lib" and vals["head"] == f["mr_head"]
+    assert git("-C", vals["worktree"], "rev-parse", "--verify", "origin/main"), "the submodule's own base"
+    # a submodule PR link naming another repository than the submodule's real remote
+    bad = run(*sub, "--owner", "elsewhere", cwd=f["tmp"], env_extra=f["env"])
+    assert bad.returncode == 5 and "gitlab.example.co.jp elsewhere/sub" in bad.stderr, bad.stderr
+
+
+# --------------------------------------------------------- review-range ----
+# Every review reads the whole PR, so the overview anchors to it — merge-base...head — and a
+# re-review adds the commits new since the previous review this account posted, A...head.
+
+@pytest.fixture
+def three_commits(tmp_path):
+    """main: c0 · feature: c1, c2 — origin/main is c0, the worktree stands on c2."""
+    d = tmp_path / "wt"
+    d.mkdir()
+    g = lambda *a: git("-c", "user.email=t@t", "-c", "user.name=t", *a, cwd=d)
+    g("init", "-q", "-b", "main")
+    shas = []
+    for i in range(3):
+        (d / "f.txt").write_text(f"{i}\n")
+        g("add", "f.txt")
+        g("commit", "-qm", f"c{i}")
+        shas.append(g("rev-parse", "HEAD"))
+        if i == 0:
+            g("update-ref", "refs/remotes/origin/main", shas[0])
+    return d, shas
+
+
+def review_range(shims, wt, head, *target):
+    r = run("review-range", *target, "--head-sha", head, "--worktree", str(wt), "--base", "main",
+            env_extra=env_for(shims), check=True)
+    return dict(l.split("=", 1) for l in r.stdout.splitlines())
+
+
+GH = ("--vendor", "github", "--owner", "o", "--repo", "r", "--pr", "5", "--host", "github.com")
+GH_WEB = "https://github.com/o/r"
+
+
+def gh_overview(commit, body="**LGTM 🌟** (commit x)\n\n<!-- bot-review -->", state="COMMENTED", user="bot"):
+    return {"id": 1, "commit_id": commit, "body": body, "state": state, "user": {"login": user}}
+
+
+def gh_reviews(shims, *reviews):
+    """`gh api user --jq .login` answers `bot`, the running account."""
+    serve(shims, "gh", [("api user", "bot\n"), ("pulls/5/reviews", list(reviews))])
+
+
+def test_review_range_first_review_links_the_whole_pr_only(shims, three_commits):
+    wt, (c0, c1, c2) = three_commits
+    gh_reviews(shims, gh_overview(c1, body="a human review"))
+    got = review_range(shims, wt, c2[:12], *GH)
+    assert got == {"to": c2, "base": c0, "since": "", "new": "",
+                   "whole": f"[{c2[:7]}]({GH_WEB}/compare/{c0}...{c2})"}, \
+        "a review this plugin did not post covers nothing; the whole-PR link names the head"
+
+
+def test_review_range_rereview_adds_the_commits_new_since_the_previous_review(shims, three_commits):
+    wt, (c0, c1, c2) = three_commits
+    gh_reviews(shims, gh_overview(c1), gh_overview("f" * 40, state="PENDING"))
+    got = review_range(shims, wt, c2, *GH)
+    assert got["whole"] == f"[{c2[:7]}]({GH_WEB}/compare/{c0}...{c2})"
+    assert (got["since"], got["new"]) == (c1, f"[{c1[:7]}...{c2[:7]}]({GH_WEB}/compare/{c1}...{c2})"), \
+        "the pending draft is not a review that covered anything yet"
+
+
+@pytest.mark.parametrize("prev", ["e" * 40, "diverged", "c2"], ids=["force-pushed-away", "not-an-ancestor", "nothing-new"])
+def test_review_range_without_a_usable_previous_commit_has_no_new_part(shims, three_commits, prev):
+    wt, (c0, c1, c2) = three_commits
+    if prev == "diverged":   # known to the worktree, but on a history the head no longer carries
+        prev = git("-c", "user.email=t@t", "-c", "user.name=t", "commit-tree", "-p", c0, "-m", "side",
+                   git("rev-parse", f"{c0}^{{tree}}", cwd=wt), cwd=wt)
+    gh_reviews(shims, gh_overview(c2 if prev == "c2" else prev))
+    got = review_range(shims, wt, c2, *GH)
+    assert (got["since"], got["new"]) == ("", "")
+    assert got["whole"] == f"[{c2[:7]}]({GH_WEB}/compare/{c0}...{c2})"
+
+
+def test_review_range_follows_only_this_accounts_own_review(shims, three_commits):
+    """A developer's self-review with this plugin, posted after ours, is not the review this one
+    follows: `since` stays on the running account's own."""
+    wt, (c0, c1, c2) = three_commits
+    gh_reviews(shims, gh_overview(c0, user="bot"), gh_overview(c1, user="dev"))
+    assert review_range(shims, wt, c2, *GH)["since"] == c0, "the dev's newer review at c1 was followed"
+    gh_reviews(shims, gh_overview(c1, user="dev"))
+    assert review_range(shims, wt, c2, *GH)["new"] == "", "only a dev's review: this is a first review"
+
+
+def test_review_range_with_an_unknown_account_links_the_whole_pr_only(shims, three_commits):
+    """Bitbucket behind a workspace token cannot name its account: no review can be told ours."""
+    wt, (c0, c1, c2) = three_commits
+    body = f"**LGTM 🌟** (commit [{c1[:7]}](https://bitbucket.org/w/r/commits/{c1}))\n\n[bot-review]: #"
+    serve(shims, "curl", [("comments", {"values": [{"content": {"raw": body}, "user": {"nickname": "bot"},
+                                                    "inline": None, "parent": None, "deleted": False}], "next": None})])
+    r = run("review-range", "--vendor", "bitbucket", "--owner", "w", "--repo", "r", "--pr", "7", "--head-sha", c2,
+            "--worktree", str(wt), "--base", "main",
+            env_extra={**env_for(shims), "BITBUCKET_EMAIL": "", "BITBUCKET_API_TOKEN": ""}, check=True)
+    got = dict(l.split("=", 1) for l in r.stdout.splitlines())
+    assert (got["since"], got["new"]) == ("", "")
+
+
+def test_review_range_without_a_merge_base_links_the_head_commit(shims, three_commits):
+    wt, (c0, c1, c2) = three_commits
+    gh_reviews(shims)
+    r = run("review-range", *GH, "--head-sha", c2, "--worktree", str(wt), "--base", "gone",
+            env_extra=env_for(shims), check=True)
+    got = dict(l.split("=", 1) for l in r.stdout.splitlines())
+    assert got["base"] == "" and got["whole"] == f"[{c2[:7]}]({GH_WEB}/commit/{c2})"
+
+
+def test_review_range_gitlab_reads_the_previous_overviews_anchor_on_its_own_host(shims, three_commits):
+    """GitLab notes carry no commit: the overview's first anchor link names it — a single-commit
+    link (older overviews), or a compare view whose right side was the head reviewed."""
+    wt, (c0, c1, c2) = three_commits
+    gl = ("--vendor", "gitlab", "--owner", "g", "--repo", "p", "--pr", "9", "--host", "gitlab.example.co.jp")
+    web = "https://gitlab.example.co.jp/g/p/-"
+    old = f"### 🤖【AI REVIEW】Overview\nReviewed at [{c1[:7]}]({web}/commit/{c1}).\n\n<!-- bot-review -->"
+    me = {"username": "bot"}
+    serve(shims, "glab", [("api user", me), ("discussions", [
+        {"notes": [{"id": 1, "body": old, "position": None, "system": False, "author": me}]},
+        {"notes": [{"id": 2, "body": f"see {web}/commit/{c2}", "position": None, "system": False, "author": me}]},
+        {"notes": [{"id": 3, "body": old.replace(c1, c2), "position": None, "system": False,
+                    "author": {"username": "dev"}}]},
+    ])])
+    got = review_range(shims, wt, c2, *gl)
+    assert got["whole"] == f"[{c2[:7]}]({web}/compare/{c0}...{c2})"
+    assert got["new"] == f"[{c1[:7]}...{c2[:7]}]({web}/compare/{c1}...{c2})"
+    new = (f"### 🤖【AI REVIEW】Overview\n[{c1[:7]}]({web}/compare/{c0}...{c1}) "
+           f"([{c0[:7]}...{c1[:7]}]({web}/compare/{c0}...{c1}))\n\n<!-- bot-review -->")
+    serve(shims, "glab", [("api user", me), ("discussions", [
+        {"notes": [{"id": 1, "body": new, "position": None, "system": False, "author": me}]}])])
+    assert review_range(shims, wt, c2, *gl)["since"] == c1
+    # the newest overview lost its anchor (edited): no older overview stands in for it
+    serve(shims, "glab", [("api user", me), ("discussions", [
+        {"notes": [{"id": 1, "body": old, "position": None, "system": False, "author": me}]},
+        {"notes": [{"id": 4, "body": "### 🤖【AI REVIEW】Overview\nedited\n\n<!-- bot-review -->",
+                    "position": None, "system": False, "author": me}]}])])
+    assert review_range(shims, wt, c2, *gl)["new"] == "", "an older overview's anchor was followed"
+
+
+def test_review_range_on_gitlab_without_a_host_fails_and_prints_no_range(shims, three_commits):
+    wt, (c0, c1, c2) = three_commits
+    serve(shims, "glab", [("discussions", [])])
+    r = run("review-range", "--vendor", "gitlab", "--owner", "g", "--repo", "p", "--pr", "9", "--head-sha", c2,
+            "--worktree", str(wt), "--base", "main", env_extra=env_for(shims))
+    assert r.returncode != 0 and r.stdout == "", "an empty whole= would anchor the overview to nothing"
+
+
+def test_review_range_bitbucket_links_its_compare_view(shims, three_commits):
+    wt, (c0, c1, c2) = three_commits
+    web = "https://bitbucket.org/w/r"
+    body = f"**LGTM 🌟** (commit [{c1[:7]}]({web}/branches/compare/{c1}%0D{c0}#diff))\n\n[bot-review]: #"
+    def bb(author_id):
+        serve(shims, "curl", [("2.0/user", {"nickname": "bot", "account_id": "id-me"}), ("comments", {"values": [
+            {"content": {"raw": body}, "user": {"nickname": "bot", "account_id": author_id}, "inline": None,
+             "parent": None, "deleted": False}], "next": None})])
+        r = run("review-range", "--vendor", "bitbucket", "--owner", "w", "--repo", "r", "--pr", "7",
+                "--head-sha", c2[:12], "--worktree", str(wt), "--base", "main",
+                env_extra={**env_for(shims), "BITBUCKET_EMAIL": "me@x", "BITBUCKET_API_TOKEN": "t"}, check=True)
+        return dict(l.split("=", 1) for l in r.stdout.splitlines())
+    got = bb("id-me")
+    assert got["whole"] == f"[{c2[:7]}]({web}/branches/compare/{c2}%0D{c0}#diff)"
+    assert got["new"] == f"[{c1[:7]}...{c2[:7]}]({web}/branches/compare/{c2}%0D{c1}#diff)", \
+        "Bitbucket names the newer side first"
+    assert bb("id-other")["new"] == "", "Bitbucket nicknames are not unique: another account's review was followed"
 
 
 # --------------------------------------------------------- verify-line ----
@@ -1596,7 +1943,7 @@ def _without_gh(tmp_path):
             if name != "gh" and not os.path.lexists(d / name):
                 (d / name).symlink_to(os.path.join(root, name))
     jq = shutil.which("jq")
-    if not (d / "jq").exists():
+    if not os.path.lexists(d / "jq"):
         (d / "jq").symlink_to(jq)
     return {"PATH": str(d)}
 
@@ -1775,38 +2122,101 @@ def test_bitbucket_reviews_carry_the_top_level_overview(shims, tmp_path):
         "only the top-level non-inline comment is a review row"
 
 
-def test_push_targets_the_remote_matching_the_pr_host(fixture_repo):
+def push_setup(fixture_repo):
+    """A new commit on a detached HEAD of the clone, and a bare mirror of the PR's repository
+    under push-mirrors/<host>/<owner>/<repo> — a local path the matcher reads as that repo."""
+    clone = fixture_repo["clone"]
+    origin_url = git("-C", str(clone), "remote", "get-url", "origin")
+    def mirror(path):
+        m = fixture_repo["tmp"] / "push-mirrors" / path
+        m.parent.mkdir(parents=True, exist_ok=True)
+        git("clone", "-q", "--bare", origin_url, str(m))
+        return m
+    git("-C", str(clone), "checkout", "-q", "--detach", fixture_repo["head"])
+    (clone / "new.txt").write_text("x\n")
+    git("-C", str(clone), "add", "new.txt")
+    git("-C", str(clone), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "fix")
+    return clone, mirror, git("-C", str(clone), "rev-parse", "HEAD")
+
+
+def tip(mirror, branch="feature"):
+    return subprocess.run(["git", "-C", str(mirror), "rev-parse", "--verify", "-q", f"refs/heads/{branch}"],
+                          capture_output=True, text=True).stdout.strip()
+
+
+def test_push_targets_the_remote_matching_the_pr_host(fixture_repo, shims):
     """fix once said `git push origin HEAD:<branch>` — on a clone with one remote per
     vendor that pushes a GitHub PR's commits to Bitbucket. push resolves the remote by
     the PR's host, and a failure must surface instead of being worked around."""
-    clone = fixture_repo["clone"]
-    origin_url = subprocess.run(["git", "-C", str(clone), "remote", "get-url", "origin"],
-                                capture_output=True, text=True, check=True).stdout.strip()
-    mirror = fixture_repo["tmp"] / "push-mirrors" / "github.com" / "o" / "r"
-    mirror.parent.mkdir(parents=True)
-    subprocess.run(["git", "clone", "--bare", origin_url, str(mirror)], capture_output=True, check=True)
-    subprocess.run(["git", "-C", str(clone), "remote", "set-url", "origin",
-                    "git@bitbucket.org:other/elsewhere.git"], check=True)
-    subprocess.run(["git", "-C", str(clone), "remote", "add", "gh", str(mirror)], check=True)
-    # a new commit on a detached HEAD, pushed as HEAD:feature
-    subprocess.run(["git", "-C", str(clone), "checkout", "--detach", fixture_repo["head"]],
-                   capture_output=True, check=True)
-    (clone / "new.txt").write_text("x\n")
-    subprocess.run(["git", "-C", str(clone), "add", "new.txt"], check=True)
-    subprocess.run(["git", "-C", str(clone), "-c", "user.email=t@t", "-c", "user.name=t",
-                    "commit", "-m", "fix"], capture_output=True, check=True)
-    new = subprocess.run(["git", "-C", str(clone), "rev-parse", "HEAD"],
-                         capture_output=True, text=True, check=True).stdout.strip()
-    r = run("push", "--vendor", "github", "--owner", "o", "--repo", "r",
-            "--host", "github.com", "--branch", "feature", "--dir", str(clone), check=True)
+    clone, mirror, new = push_setup(fixture_repo)
+    gh_mirror = mirror("github.com/o/r")
+    git("-C", str(clone), "remote", "set-url", "origin", "git@bitbucket.org:other/elsewhere.git")
+    git("-C", str(clone), "remote", "add", "gh", str(gh_mirror))
+    # the vendor's own name of a renamed repository: a same-repo PR still pushes where the target points
+    serve(shims, "gh", [("pulls/5", {"head": {"repo": {"id": 1, "full_name": "o/renamed"}}, "base": {"repo": {"id": 1}}})])
+    r = run("push", "--vendor", "github", "--owner", "o", "--repo", "r", "--pr", "5",
+            "--host", "github.com", "--branch", "feature", "--dir", str(clone),
+            env_extra=env_for(shims), check=True)
     assert "bitbucket.org" not in r.stderr, "the wrong-vendor origin was contacted"
-    tip = subprocess.run(["git", "-C", str(mirror), "rev-parse", "refs/heads/feature"],
-                         capture_output=True, text=True, check=True).stdout.strip()
-    assert tip == new, "the commit did not land on the matching remote's branch"
-    # failure path: no matching remote, unreachable origin -> non-zero + honest message
-    bad = run("push", "--vendor", "gitlab", "--owner", "x", "--repo", "y",
-              "--host", "gitlab.example.invalid", "--branch", "feature", "--dir", str(clone))
-    assert bad.returncode != 0 and "never works around" in bad.stderr
+    assert tip(gh_mirror) == new, "the commit did not land on the matching remote's branch"
+    # `git push` sends to every push URL: one outside the PR's repository disqualifies the remote
+    git("-C", str(clone), "remote", "set-url", "--add", "--push", "gh", str(gh_mirror))
+    git("-C", str(clone), "remote", "set-url", "--add", "--push", "gh", "git@github.com:else/where.git")
+    extra = run("push", "--vendor", "github", "--owner", "o", "--repo", "r", "--pr", "5",
+                "--host", "github.com", "--branch", "feature", "--dir", str(clone), env_extra=env_for(shims))
+    assert extra.returncode == 5, extra.stderr
+    git("-C", str(clone), "config", "--unset-all", "remote.gh.pushurl")
+    # no remote reaches the PR's host + repo -> exit 5 naming both, and no push to a guessed origin
+    serve(shims, "glab", [("merge_requests/4", {"source_project_id": 1, "target_project_id": 1})])
+    gl = ("push", "--vendor", "gitlab", "--owner", "x", "--repo", "y", "--pr", "4",
+          "--host", "gitlab.example.invalid", "--branch", "feature", "--dir", str(clone))
+    none = run(*gl, env_extra=env_for(shims))
+    assert none.returncode == 5 and "gitlab.example.invalid x/y" in none.stderr, none.stderr
+    assert "bitbucket.org" not in none.stderr, "a blind origin was still tried"
+    # a matching but unreachable remote -> non-zero + honest message, never the URL's credentials
+    git("-C", str(clone), "remote", "add", "gl", "https://oauth2:s3cret@gitlab.example.invalid/x/y.git")
+    bad = run(*gl, env_extra={**env_for(shims), "GIT_TERMINAL_PROMPT": "0"})
+    assert bad.returncode == 1 and "never works around" in bad.stderr
+    assert "s3cret" not in bad.stderr.splitlines()[-1], bad.stderr
+
+
+@pytest.mark.parametrize("vendor,route,answer,host", [
+    ("github", "pulls/5", {"head": {"repo": {"id": 2, "full_name": "me/r"}}, "base": {"repo": {"id": 1}}}, "github.com"),
+    ("gitlab", "merge_requests/5", {"source_project_id": 2, "target_project_id": 1}, "gitlab.example.co.jp"),
+    ("bitbucket", "pullrequests/5", {"source": {"repository": {"full_name": "me/r", "uuid": "{2}"}},
+                                      "destination": {"repository": {"uuid": "{1}"}}}, "bitbucket.org"),
+])
+def test_push_of_a_fork_pr_goes_to_the_forks_push_url(fixture_repo, shims, vendor, route, answer, host):
+    """A fork PR's branch lives in the fork, not the base repository the PR URL names; and the
+    remote pushes to its push URL, which may differ from the one it fetches from."""
+    clone, mirror, new = push_setup(fixture_repo)
+    base, fork = mirror(f"{host}/o/r"), mirror(f"{host}/me/r")
+    git("-C", str(clone), "remote", "set-url", "origin", str(base))
+    git("-C", str(clone), "remote", "add", "fork", f"https://read-only.example/{host}/me/r.git")
+    git("-C", str(clone), "remote", "set-url", "--push", "fork", str(fork))
+    routes = [(route, answer)]
+    if vendor == "gitlab":
+        routes.append(("projects/2", {"path_with_namespace": "me/r"}))
+    cli = {"github": "gh", "gitlab": "glab", "bitbucket": "curl"}[vendor]
+    serve(shims, cli, routes)
+    args = ("push", "--vendor", vendor, "--owner", "o", "--repo", "r", "--pr", "5", "--host", host,
+            "--branch", "feature", "--dir", str(clone))
+    before = tip(base)
+    run(*args, env_extra=env_for(shims), check=True)
+    assert (tip(fork), tip(base)) == (new, before), "the fix must land on the fork's branch alone"
+    if vendor == "github":
+        assert f"--hostname {host} repos/o/r/pulls/5" in shims["log"].read_text(), \
+            "the PR is read on the host the remote was matched for, not gh's default"
+    gone_answer = {"github": {"head": {"repo": None}, "base": {"repo": {"id": 1}}},
+                   "bitbucket": {"source": {"repository": None}, "destination": {"repository": {"uuid": "{1}"}}},
+                   "gitlab": answer}[vendor]
+    serve(shims, cli, [(route, gone_answer), ("projects/2", {"message": "404 Project Not Found"})])
+    gone = run(*args, env_extra=env_for(shims))
+    assert gone.returncode == 1 and "could not read which repository" in gone.stderr, gone.stderr
+    if vendor == "gitlab":   # an MR that cannot be read is never taken for a same-project one
+        serve(shims, cli, [(route, (1, "404 Not Found"))])
+        unread = run(*args, env_extra=env_for(shims))
+        assert unread.returncode == 1 and "could not read which repository" in unread.stderr, unread.stderr
 
 
 # ------------------------------------------------------------ react ----
@@ -3243,7 +3653,7 @@ def two_pr_repo(fixture_repo):
     g("add", "b.txt")
     g("commit", "-m", "other")
     head6 = g("rev-parse", "HEAD").stdout.strip()
-    subprocess.run(["git", "-C", str(tmp / "seed"), "push", "-q", str(tmp / "origin.git"),
+    subprocess.run(["git", "-C", str(tmp / "seed"), "push", "-q", str(fixture_repo["origin"]),
                     f"{head6}:refs/pull/6/head"], check=True, capture_output=True)
     return {**fixture_repo, "head6": head6}
 

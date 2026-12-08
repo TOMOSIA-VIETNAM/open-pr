@@ -24,6 +24,7 @@ specific to what IT may touch; nothing below is repeated there.
   an unanticipated one: the defined default, or the safer/more common choice — and EARN it: make the
   case for the OTHER option first, in reasoning not in the question text, mark what survives;
   genuinely tied ⇒ blank.
+- **No `Grep` tool in this session ⇒ `Read` `cases/no-grep.md`** before the first search a Step names.
 - **Independent calls go in 1 tool block** — the `Read`s one Step names. One at a time only where a
   Step names an order or needs an earlier call's output.
 - **A `Read`/`Grep`/fetch over material ALREADY in context is a stall** ⇒ STOP, name what stayed
