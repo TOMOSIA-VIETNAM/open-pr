@@ -176,15 +176,20 @@ setting_int() {
 # for both roles, else -review | -fix): heartbeat, watcher.json, stop, quota.json (the host's
 # rate limit as that wait's last poll read it: open-pr.sh triggers --quota-file, plus host and at).
 LOCKED=""
+# claim <dir>: take <dir> as a lock — mkdir, then its `pid` file created with noclobber (the shell's
+# own O_EXCL open) holding this shell's pid. The pid file decides: uutils mkdir (Ubuntu 26.04's)
+# can report success to two concurrent callers of one path, so a caller whose mkdir "won" but whose
+# pid file lost holds nothing. Same in open-pr.sh.
+claim() { mkdir "$1" 2>/dev/null && ( set -C; printf '%s\n' "$$" > "$1/pid" ) 2>/dev/null; }
 lock() {   # $1 lock dir, default the repo's state lock
     lk="${1:-$SD/.lock}"; i=0; nopid=0; stuck=0
-    while ! mkdir "$lk" 2>/dev/null; do
+    while ! claim "$lk"; do
         holder=$(cat "$lk/pid" 2>/dev/null || true)
         # open-pr.sh's dir_lock protocol (its comment says why), in 0.2 s naps
         if { [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; } || { [ -z "$holder" ] && [ "$nopid" -ge $((LOCK_RECLAIM * 5)) ]; }; then
-            if mkdir "$lk.reclaim" 2>/dev/null; then
+            if claim "$lk.reclaim"; then
                 [ "$(cat "$lk/pid" 2>/dev/null || true)" != "$holder" ] || rm -rf "$lk"
-                rmdir "$lk.reclaim"; nopid=0; stuck=0; continue
+                rm -rf "$lk.reclaim"; nopid=0; stuck=0; continue
             fi
             stuck=$((stuck + 1)); [ "$stuck" -lt $((LOCK_RECLAIM * 5)) ] || { rm -rf "$lk.reclaim"; stuck=0; }
         fi
@@ -193,7 +198,6 @@ lock() {   # $1 lock dir, default the repo's state lock
         [ "$i" -lt 600 ] || die 1 "open-pr-watch.sh: lock $lk held for over 2 minutes by pid ${holder:-?}"
         nap
     done
-    printf '%s\n' "$$" > "$lk/pid"
     LOCKED="$lk"
 }
 unlock() { if [ -n "$LOCKED" ]; then rm -rf "$LOCKED"; LOCKED=""; fi; }
