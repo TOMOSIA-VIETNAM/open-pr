@@ -210,6 +210,17 @@
       "feedback": 2343,
       "watch": 6650,
       "menubar": 357
+    },
+    {
+      "tag": "v2.2.3",
+      "date": "2026-12-08",
+      "review": 10381,
+      "fix": 8979,
+      "upgrade": 2385,
+      "clean": 1620,
+      "feedback": 2371,
+      "watch": 6924,
+      "menubar": 357
     }
   ]
 }
