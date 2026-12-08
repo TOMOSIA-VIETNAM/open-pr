@@ -126,6 +126,12 @@
       "file": "cases/star.md",
       "claim": "not-a-repeat",
       "reason": "\"asks again in 30 days\" is the next run's question, not a second lookup in this one; this run asks once."
+    },
+    {
+      "sha": "0129c4d157b4",
+      "file": "cases/security-pass.md",
+      "claim": "forbidden",
+      "reason": "Without a subagent the reviewing agent runs the security pass itself and already holds the Context diff, PR info and conventions; the pass must not fetch them again."
     }
   ]
 }

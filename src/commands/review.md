@@ -111,6 +111,10 @@ paths" (Context) non-empty || any "Diff size per file" entry > `big_file_thresho
 `Read` `cases/large-diff-guards.md`, follow it (it may STOP the command).
 Neither → proceed.
 
+**Security pass:** `<op> risk-signals --worktree <worktree> --base <baseRefName> --head-sha <Head SHA>`
+prints ≥1 `signal` line → `Read` `cases/security-launch.md` NOW, before your own review. No output →
+skip.
+
 **Overview items** — never counted toward N, never entered into `comments[]`:
 
 - title/body vague on business context → note it atop the Step 8 overview, suggest the dev add detail.

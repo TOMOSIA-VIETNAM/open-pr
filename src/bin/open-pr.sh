@@ -31,7 +31,7 @@ parse_args() {
     while [ $# -gt 0 ]; do
         case "$1" in
             # flags that take no value; each name is a literal here, never input
-            --backlog|--star|--add|--later) eval "ARG_${1#--}=1"; shift ;;
+            --backlog|--star|--add|--later|--patch) eval "ARG_${1#--}=1"; shift ;;
             --*)
                 key=$(printf '%s' "${1#--}" | tr '-' '_')
                 # the name becomes a variable name inside eval: anything else would run as code
@@ -2026,10 +2026,123 @@ cmd_settings() {
         } + (if $star == null then {} else {star_ask: $star} end)'
 }
 
+# -------------------------------------------------------- risk-signals ----
+# Whether a PR touches anything a security pass has to look at, read off the local diff merge-base..S
+# in the worktree (the commit every review Step read). Cheap and deterministic on purpose: no signal
+# ⇒ the review spends nothing on a security pass. A whole file counts by its path (dependency
+# manifest, CI, infra, secret material, auth code); otherwise an ADDED line has to match a sink
+# pattern. Tests, docs and lockfiles never signal: a vulnerability there is not shipped code.
+# Client-side files (react, vue) only signal on what is a sink in a browser, shell scripts only on
+# secrets — a command in a shell script is its normal work, not untrusted input reaching a shell.
+risk_skip() {
+    printf '%s' "$1" | grep -Eiq '(^|/)(tests?|specs?|__tests__|__mocks__|fixtures?|e2e|docs?)/|(^|/)test_[^/]*\.py$|[._-](test|spec)\.[a-z]+$|_(test|spec)\.[a-z]+$|Test\.(php|java|kt)$|\.(md|mdx|markdown|rst|adoc)$|(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|composer\.lock|Gemfile\.lock|poetry\.lock|Pipfile\.lock|Cargo\.lock|go\.sum|uv\.lock)$'
+}
+# The class a path signals on by itself, or nothing.
+risk_path_class() {
+    b=$(basename "$1")
+    case "$b" in
+        package.json|composer.json|Gemfile|requirements*.txt|pyproject.toml|Pipfile|setup.py|go.mod|Cargo.toml|pom.xml|build.gradle|build.gradle.kts|*.gemspec) printf deps; return ;;
+        .gitlab-ci.yml|bitbucket-pipelines.yml|Jenkinsfile|.travis.yml) printf ci; return ;;
+        Dockerfile|Dockerfile.*|*.dockerfile|docker-compose*.yml|docker-compose*.yaml|*.tf|*.tfvars|serverless.yml|template.yaml|sam.yaml|.htaccess|nginx*.conf) printf infra; return ;;
+        .env|.env.*|*.pem|*.key|*.p12|*.pfx|id_rsa*|credentials*|secrets*) printf secrets; return ;;
+    esac
+    printf '%s' "$1" | grep -Eq '(^|/)(\.github/workflows|\.circleci)/' && { printf ci; return; }
+    printf '%s' "$1" | grep -Eiq '(^|/)[^/]*(auth|login|logout|session|permission|polic(y|ies)|guard|acl|oauth|jwt|middleware|password|csrf)[^/]*$' && printf auth
+}
+cmd_risk_signals() {
+    parse_args "$@"
+    W=$(req worktree); BASE=$(req base); S=$(req head_sha)
+    check_ident '^[0-9a-fA-F]+$' "$S"
+    PATCH=$(arg patch); MAXB=""
+    if [ -n "$PATCH" ]; then MAXB=$(req max_patch_bytes); check_ident '^[0-9]+$' "$MAXB"; fi
+    S=$(git -C "$W" rev-parse --verify --quiet "$S^{commit}") || die 1 "open-pr.sh risk-signals: $W does not hold the head commit"
+    MB=$(git -C "$W" merge-base "origin/$BASE" "$S" 2>/dev/null) || die 1 "open-pr.sh risk-signals: no merge base of $S with origin/$BASE"
+    git -C "$W" -c core.quotePath=false diff --no-color --no-ext-diff --name-only "$MB" "$S" > "$TMPD/risk-files" || die 1 "open-pr.sh risk-signals: git diff failed"
+    : > "$TMPD/risk-kinds"
+    while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        if risk_skip "$p"; then kind=skip
+        else
+            case "$(base_stack "$p")" in react|vue) kind=client ;; shell) kind=shell ;; *) kind=server ;; esac
+        fi
+        printf '%s\t%s\t%s\n' "$p" "$kind" "$(risk_path_class "$p")" >> "$TMPD/risk-kinds"
+    done < "$TMPD/risk-files"
+    git -C "$W" -c core.quotePath=false diff --no-color --no-ext-diff -U0 "$MB" "$S" > "$TMPD/risk-diff" || die 1 "open-pr.sh risk-signals: git diff failed"
+    # Patterns are matched on the lowercased added line; [(] and [.] keep them portable ERE.
+    awk -v kinds="$TMPD/risk-kinds" -v q="'" '
+        BEGIN {
+            FS = "\n"
+            while ((getline l < kinds) > 0) { split(l, f, "\t"); K[f[1]] = f[2]; PC[f[1]] = f[3]; order[++files] = f[1] }
+            n = 0
+            R["sql"]     = "(select|insert|update|delete)[^a-z].*[^a-z](from|into|set|where)[^a-z]|whereraw|db::raw|find_by_sql|raw[(]|execute[(]|executemany|createquery|createnativequery|[$]wpdb->|sequelize[.]query|[.]query[(]"
+            R["exec"]    = "exec[(]|execsync|execfile|spawn[(]|child_process|subprocess|os[.]system|popen|shell_exec|passthru|proc_open|system[(]|runtime[.]getruntime|processbuilder|%x[{(]|open3"
+            R["code"]    = "eval[(]|new function[(]|pickle[.]loads?|yaml[.]load[(]|unsafe_load|unserialize[(]|marshal[.]load|objectinputstream|instance_eval|class_eval|constantize|vm[.]run|__import__"
+            R["path"]    = "readfile|writefile|createreadstream|createwritestream|sendfile|send_file|send_from_directory|file_get_contents|file_put_contents|fopen[(]|move_uploaded_file|unlink[(]|rmtree|file[.](read|write|open)|path[.](join|resolve)[(]|os[.]path[.]join|multer|upload|extractall|zipfile|tarfile"
+            R["url"]     = "requests[.](get|post|put|patch|delete|request)|urlopen|urllib|curl_exec|curl_init|net::http|httparty|faraday|guzzle|http::(get|post)|https?[.](get|request)[(]|axios|redirect_to|redirect[(]"
+            R["html"]    = "innerhtml|outerhtml|insertadjacenthtml|dangerouslysetinnerhtml|v-html|[|] *safe|mark_safe|html_safe|<%==|[{]!!|document[.]write|bypasssecuritytrust|render_template_string|markup[(]|autoescape"
+            R["crypto"]  = "md5|sha1|createcipher|math[.]random|random[.]random|mt_rand|[^a-z_]rand[(]|aes-[0-9]+-ecb|mode_ecb|verify *[=:] *false|rejectunauthorized|insecureskipverify|ssl_verify|jwt[.]decode"
+            v = "[^\"" q " ]"; v = v v v v v v v v   # a literal of 8+ characters, without an ERE interval old awks lack
+            R["secrets"] = "(password|passwd|secret|api_?key|private_?key|access_?token|client_secret|auth_?token)[a-z_]*[\"" q "]? *(=|:|=>) *[\"" q "]" v "|begin [a-z ]*private key"
+            R["auth"]    = "authenticat|authoriz|permission|is_?admin|current_?user|before_action|login_required|preauthorize|middleware|gate::|->can[(]|session(\\[|[.])|[$]_session|setcookie|csrf|cors|access-control-allow"
+            CLIENT = " html code secrets "; SHELL = " secrets "
+        }
+        function emit(c, p, ln) { if (!((c, p) in SEEN)) { SEEN[c, p] = 1; n++; if (n <= 40) printf "signal\t%s\t%s:%d\n", c, p, ln } }
+        /^diff --git / { hdr = 1; next }
+        hdr && /^\+\+\+ / { p = substr($0, 5); sub(/^b\//, "", p); if (p == "/dev/null") p = old; first = 1; next }
+        hdr && /^--- / { old = substr($0, 5); sub(/^a\//, "", old); next }
+        hdr && !/^@@ / { next }
+        /^@@ / {
+            hdr = 0
+            h = $0; sub(/^@@ -[0-9,]+ \+/, "", h); sub(/[, ].*/, "", h); ln = h + 0
+            if (first) { first = 0; if (K[p] != "skip" && PC[p] != "") emit(PC[p], p, ln > 0 ? ln : 1) }   # a file with no hunk (binary) is caught in END
+            next
+        }
+        /^\+/ {
+            if (K[p] != "skip") {
+                t = tolower(substr($0, 2))
+                for (c in R) {
+                    if (K[p] == "client" && index(CLIENT, " " c " ") == 0) continue
+                    if (K[p] == "shell" && index(SHELL, " " c " ") == 0) continue
+                    if (t ~ R[c]) emit(c, p, ln)
+                }
+            }
+            ln++
+        }
+        END {
+            for (i = 1; i <= files; i++) { f1 = order[i]; if (K[f1] != "skip" && PC[f1] != "") emit(PC[f1], f1, 1) }
+            if (n > 40) printf "more=%d\n", n - 40
+        }
+    ' "$TMPD/risk-diff"
+    [ -n "$PATCH" ] || return 0
+    printf '## Patch\n'
+    while IFS="$(printf '\t')" read -r p kind _; do
+        [ -n "$p" ] || continue
+        if [ "$kind" = skip ]; then printf 'skipped %s (test, doc or lockfile)\n' "$p"; continue; fi
+        git -C "$W" -c core.quotePath=false diff --no-color --no-ext-diff "$MB" "$S" -- "$p" > "$TMPD/risk-one"
+        sz=$(wc -c < "$TMPD/risk-one" | tr -d ' ')
+        if [ "$sz" -gt "$MAXB" ]; then printf 'omitted %s (%s bytes)\n' "$p" "$sz"; else cat "$TMPD/risk-one"; fi
+    done < "$TMPD/risk-kinds"
+}
+
 # -------------------------------------------------------------- stacks ----
 # path<TAB>stacks per diff file. Overlays are added from repo signals; the one
 # judgment call (is this .md instructing an agent?) is printed as a question
 # for the caller to decide, never guessed here.
+# The stack a path's own name gives, before any repo overlay.
+base_stack() {
+    case "$(basename "$1")" in
+        *.rb|*.erb|*.haml) printf rails ;;
+        *.vue) printf vue ;;
+        *.jsx|*.tsx) printf react ;;
+        *.py) printf python ;;
+        *.js|*.ts) printf nodejs ;;
+        *.sh|*.bash) printf shell ;;
+        Makefile|makefile|*.mk) printf makefile ;;
+        *.php) printf php ;;
+        *.md) printf '%s' '-(judge: agent-instructions if the content instructs an AI agent)' ;;
+        *) printf - ;;
+    esac
+}
 cmd_stacks() {
     # Paths stay in "$@" — flattening them into one string splits on spaces and
     # globs against the current tree. Only --repo-dir is an option here; any other
@@ -2047,20 +2160,7 @@ cmd_stacks() {
     laravel_repo=""; { has artisan || { [ -f "$D/composer.json" ] && grep -q 'laravel/framework' "$D/composer.json"; }; } && laravel_repo=1
     wp_repo=""; has wp-config.php && wp_repo=1
     for p in "$@"; do
-        base=$(basename "$p")
-        stack=""
-        case "$base" in
-            *.rb|*.erb|*.haml) stack=rails ;;
-            *.vue) stack=vue ;;
-            *.jsx|*.tsx) stack=react ;;
-            *.py) stack=python ;;
-            *.js|*.ts) stack=nodejs ;;
-            *.sh|*.bash) stack=shell ;;
-            Makefile|makefile|*.mk) stack=makefile ;;
-            *.php) stack=php ;;
-            *.md) stack='-(judge: agent-instructions if the content instructs an AI agent)' ;;
-            *) stack=- ;;
-        esac
+        stack=$(base_stack "$p")
         case "$stack" in
             python|nodejs)
                 if [ -n "$lambda_repo" ] || printf '%s' "$p" | grep -Eq '(^|/)(lambda|lambdas|functions)/'; then
@@ -2318,7 +2418,11 @@ Diagnostic subcommands (cases/self-repair.md, commands/watch.md and commands/men
       <detail>`; exit 1 when any fails. Posts nothing, touches no watcher state, leaves no process,
       runs before the jq gate; no option
 
-Case subcommands (rendered nowhere; a cases/ file that calls one names the call there):
+Case subcommands (rendered nowhere; the cases/ file or Step that calls one names the call there):
+  risk-signals --worktree W --base B --head-sha S [--patch --max-patch-bytes M]
+      `signal<TAB><class><TAB><path:line>` per security-relevant change merge-base..S (no common option), none ⇒ no
+      output; `--patch` adds `## Patch`: each file's diff, `omitted`/`skipped` lines in place of one
+      over M bytes or a test/doc/lockfile
   comment --payload F
       post each LINE comment visible at once, never into the posted review, one request each. Payload
       `{"commit_id","comments":[{"path","line","side","body"}]}`; each body ends with its own finding
@@ -2418,5 +2522,6 @@ case "$sub" in
     settings)     cmd_settings "$@" ;;
     star)         cmd_star "$@" ;;
     stacks)       cmd_stacks "$@" ;;
+    risk-signals) cmd_risk_signals "$@" ;;
     *) die 1 "open-pr.sh: unknown subcommand: $sub (see --help)" ;;
 esac
