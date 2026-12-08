@@ -1702,6 +1702,33 @@ def test_waiters_reclaiming_one_dead_state_lock_never_hold_it_together(w):
     assert not list(w.sd.glob(".lock*")), "a reclaimed lock left a renamed copy behind"
 
 
+def test_hide_waits_on_a_held_state_lock_even_where_mkdir_is_not_exclusive(w, tmp_path):
+    """uutils mkdir (Ubuntu 26.04's) can report success to two concurrent callers; this stand-in
+    reports an existing directory as created every time."""
+    d = tmp_path / "mkdirbin"
+    d.mkdir()
+    (d / "mkdir").write_text("#!/bin/sh\n[ -x /bin/mkdir ] && m=/bin/mkdir || m=/usr/bin/mkdir\n"
+                             "\"$m\" \"$@\" 2>/dev/null && exit 0\n"
+                             "for a in \"$@\"; do case \"$a\" in -*) ;; *) [ -d \"$a\" ] || exit 1 ;; esac; done\n")
+    (d / "mkdir").chmod(0o755)
+    w.put_state({"cursor": None, "seen": [], "sessions": {}, "queue": []})
+    holder = subprocess.Popen(["sleep", "30"])
+    (w.sd / ".lock").mkdir()
+    (w.sd / ".lock" / "pid").write_text(f"{holder.pid}\n")
+    env = dict(w.env, PATH=f"{d}{os.pathsep}{w.env['PATH']}")
+    try:
+        p = subprocess.Popen(["sh", str(w.bin / "open-pr-watch.sh"), "hide", "--pr", "4"], cwd=w.repo, env=env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        time.sleep(1.5)
+        assert p.poll() is None and "hidden" not in w.state(), "hid the PR while another process held the lock"
+        holder.kill(); holder.wait()
+        assert p.wait(timeout=20) == 0, p.stderr.read()
+    finally:
+        if holder.poll() is None:
+            holder.kill(); holder.wait()
+    assert w.state()["hidden"] == [4]
+
+
 def test_a_state_lock_that_never_got_its_pid_is_reclaimed(w):
     w.put_state({"cursor": None, "seen": [], "sessions": {}, "queue": []})
     (w.sd / ".lock").mkdir()
