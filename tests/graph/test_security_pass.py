@@ -1,8 +1,7 @@
 """The security pass: gated by a deterministic signal, isolated from the review it runs beside,
 merged into that review's one post, and runnable without a subagent.
 
-These pin the prompt text that carries each property; whether an agent obeys it is a live run's
-question (see the PR that introduced the pass for one)."""
+These pin the prompt text that carries each property; whether an agent obeys it takes a live run."""
 
 import re
 
@@ -86,8 +85,9 @@ def test_findings_merge_into_the_reviews_single_post():
 
 def test_without_a_subagent_the_pass_runs_after_the_review_on_raw_input():
     launch = section(text(LAUNCH), "Launch")
-    assert re.search(r"No subagent capability ⇒ finish Step 7's own findings first and treat them as final, then follow\s+"
-                     r"`cases/security-pass.md` yourself from its §Sequential\.", launch)
+    assert re.search(r"No subagent capability, or a multi-PR run \(Step 0 forbids a subagent there\) ⇒ finish Step 7's own\s+"
+                     r"findings first and treat them as final, then follow `cases/security-pass.md` yourself from its\s+"
+                     r"§Sequential\.", launch)
     seq = section(text(PASS), "Sequential")
     assert "fetch nothing\nagain" in seq, "the diff is already in context: a refetch is the stall rule's case"
     assert "FORBIDDEN: skipping a sink because your review already\nflagged or cleared it, or borrowing its reasoning" in seq

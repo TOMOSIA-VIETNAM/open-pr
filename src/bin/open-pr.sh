@@ -2074,12 +2074,12 @@ cmd_risk_signals() {
             FS = "\n"
             while ((getline l < kinds) > 0) { split(l, f, "\t"); K[f[1]] = f[2]; PC[f[1]] = f[3]; order[++files] = f[1] }
             n = 0
-            R["sql"]     = "(select|insert|update|delete)[^a-z].*[^a-z](from|into|set|where)[^a-z]|whereraw|db::raw|find_by_sql|raw[(]|execute[(]|executemany|createquery|createnativequery|[$]wpdb->|sequelize[.]query|[.]query[(]"
+            R["sql"]     = "(select|insert|update|delete)[^a-z].*[^a-z](from|into|set|where)[^a-z]|whereraw|db::raw|find_by_sql|raw[(]|execute[(]|executemany|createquery|createnativequery|[$]wpdb->|sequelize[.]query|[.]query[(]|(where|order|having|pluck|select|joins)[(] *[\"].*#[{]"
             R["exec"]    = "exec[(]|execsync|execfile|spawn[(]|child_process|subprocess|os[.]system|popen|shell_exec|passthru|proc_open|system[(]|runtime[.]getruntime|processbuilder|%x[{(]|open3"
-            R["code"]    = "eval[(]|new function[(]|pickle[.]loads?|yaml[.]load[(]|unsafe_load|unserialize[(]|marshal[.]load|objectinputstream|instance_eval|class_eval|constantize|vm[.]run|__import__"
+            R["code"]    = "eval[(]|new function[(]|pickle[.]loads?|yaml[.]load[(]|unsafe_load|unserialize[(]|marshal[.]load|objectinputstream|instance_eval|class_eval|constantize|vm[.]run|__import__|(include|require)(_once)?[ (]+[$]|render +inline:"
             R["path"]    = "readfile|writefile|createreadstream|createwritestream|sendfile|send_file|send_from_directory|file_get_contents|file_put_contents|fopen[(]|move_uploaded_file|unlink[(]|rmtree|file[.](read|write|open)|path[.](join|resolve)[(]|os[.]path[.]join|multer|upload|extractall|zipfile|tarfile"
             R["url"]     = "requests[.](get|post|put|patch|delete|request)|urlopen|urllib|curl_exec|curl_init|net::http|httparty|faraday|guzzle|http::(get|post)|https?[.](get|request)[(]|axios|redirect_to|redirect[(]"
-            R["html"]    = "innerhtml|outerhtml|insertadjacenthtml|dangerouslysetinnerhtml|v-html|[|] *safe|mark_safe|html_safe|<%==|[{]!!|document[.]write|bypasssecuritytrust|render_template_string|markup[(]|autoescape"
+            R["html"]    = "innerhtml|outerhtml|insertadjacenthtml|dangerouslysetinnerhtml|v-html|[|] *safe|mark_safe|html_safe|<%==|<%= *raw[ (]|[{]!!|document[.]write|bypasssecuritytrust|render_template_string|markup[(]|autoescape|(echo|print) +[$]_(get|post|request|cookie)"
             R["crypto"]  = "md5|sha1|createcipher|math[.]random|random[.]random|mt_rand|[^a-z_]rand[(]|aes-[0-9]+-ecb|mode_ecb|verify *[=:] *false|rejectunauthorized|insecureskipverify|ssl_verify|jwt[.]decode"
             v = "[^\"" q " ]"; v = v v v v v v v v   # a literal of 8+ characters, without an ERE interval old awks lack
             R["secrets"] = "(password|passwd|secret|api_?key|private_?key|access_?token|client_secret|auth_?token)[a-z_]*[\"" q "]? *(=|:|=>) *[\"" q "]" v "|begin [a-z ]*private key"

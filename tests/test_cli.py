@@ -4109,3 +4109,23 @@ def test_risk_signals_refuse_a_head_the_worktree_lacks(pr_tree):
     pr_tree["change"]({"app/db.py": "cur.execute(q)\n"})
     r = run("risk-signals", "--worktree", str(pr_tree["wt"]), "--base", "main", "--head-sha", "ab" * 20)
     assert r.returncode == 1 and "does not hold the head commit" in r.stderr
+
+
+@pytest.mark.parametrize("path,body,cls", [
+    ("app/models/user.rb", "User.where(\"name = '#{params[:q]}'\")\n", "sql"),
+    ("app/controllers/pages_controller.rb", "render inline: params[:tpl]\n", "code"),
+    ("app/views/users/show.html.erb", "<%= raw @user.bio %>\n", "html"),
+    ("public/index.php", "<?php echo $_GET['q']; ?>\n", "html"),
+    ("public/page.php", "<?php include $_GET['p']; ?>\n", "code"),
+    ("wp-content/plugins/x/x.php", "$wpdb->query(\"DELETE FROM t WHERE id = $id\");\n", "sql"),
+    ("app/Http/Controllers/UserController.php", "DB::select(DB::raw(\"SELECT * FROM u WHERE n = '$n'\"));\n", "sql"),
+    ("resources/views/user.blade.php", "{!! $user->bio !!}\n", "html"),
+    ("server/routes.js", "child_process.exec('ls ' + req.query.dir)\n", "exec"),
+    ("lambda/handler.py", "pickle.loads(event['body'])\n", "code"),
+    ("Makefile", "deploy:\n\tcurl -H \"api_key = 'sk_live_0123456789'\" x\n", "secrets"),
+])
+def test_risk_signals_catch_each_stacks_common_sink(pr_tree, path, body, cls):
+    """One canonical sink per stack that ships a template: a miss means the pass never runs on
+    that stack's most common injection."""
+    head = pr_tree["change"]({path: body})
+    assert cls in {c for c, _ in signal_set(signals(pr_tree, head).stdout)}

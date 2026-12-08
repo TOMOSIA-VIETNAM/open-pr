@@ -23,8 +23,9 @@ FORBIDDEN in that prompt: a finding, a suspicion, a file to look at, any conclus
 text (title, body, diff — it fetches them). FORBIDDEN: `Read`ing `cases/security-pass.md` yourself —
 the subagent reads it. Then continue Step 7 without waiting.
 
-No subagent capability ⇒ finish Step 7's own findings first and treat them as final, then follow
-`cases/security-pass.md` yourself from its §Sequential.
+No subagent capability, or a multi-PR run (Step 0 forbids a subagent there) ⇒ finish Step 7's own
+findings first and treat them as final, then follow `cases/security-pass.md` yourself from its
+§Sequential.
 
 ## Merge — after your own review, before Step 8
 
