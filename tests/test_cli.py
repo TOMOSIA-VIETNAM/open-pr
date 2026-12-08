@@ -1587,12 +1587,13 @@ exit {rc}
 
 
 def _without_gh(tmp_path):
-    """PATH holding every tool of the system dirs except gh."""
+    """PATH holding every tool of the system dirs except gh. lexists: a dangling link in /usr/bin
+    (Ubuntu 26.04 ships grub-ntldr-img that way) must still count as taken when /bin lists it again."""
     d = tmp_path / "no-gh"
     d.mkdir()
     for root in ("/usr/bin", "/bin"):
         for name in os.listdir(root):
-            if name != "gh" and not (d / name).exists():
+            if name != "gh" and not os.path.lexists(d / name):
                 (d / name).symlink_to(os.path.join(root, name))
     jq = shutil.which("jq")
     if not (d / "jq").exists():
