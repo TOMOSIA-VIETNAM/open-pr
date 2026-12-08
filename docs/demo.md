@@ -4,7 +4,7 @@
 
 A posted review carries **three parts** that belong together:
 
-1. **Overview** — what the whole diff amounts to, anchored to the head it covered — the whole PR up to that commit, plus on a re-review whose previous review's commit is still in the PR's history, the commits new since then — grouped by severity. FILE-level findings live here (no specific line to sit on).
+1. **Overview** — what the whole diff amounts to, anchored to the head it covered — the whole PR up to that commit, plus, on a re-review whose previous review covered an earlier commit still in the PR's history, the commits new since then — grouped by severity. FILE-level findings live here (no specific line to sit on).
 2. **Line comment** — LINE-level findings, each with the corrected code in a `suggestion` block so the author can commit it straight from the PR page.
 3. **Reply** — `/open-pr:fix` answers on that same thread once the fix is pushed. The conversation stays where the problem was raised, instead of restarting at the top of the PR.
 

@@ -73,7 +73,7 @@ touching any file, proceeding to Step 2.
    prefix-matches "Head SHA" ⇒ fix there (DETACHED is normal). Anything else — wrong branch, stale
    tip, stale worktree — ⇒ ONE CHOICE per `core/guardrails.md`. A checkout THIS session already
    established that prefix-matches "Head SHA" ⇒ `Use the session's checkout at <path> (Recommended)`
-   heads the options; else the recommendation is
+   heads the options — chosen ⇒ `<repo_dir>` = that path, `cd` into it; else the recommendation is
    `Fix in a fresh worktree (Recommended)` — `<op> checkout <target>` with `--head-sha` = "Head SHA",
    `--base <baseRefName> --repo-dir <repo_dir>` (the worktree lands under `<data>`), gates it; the user's own branch/tree stays untouched; `<repo_dir>` = its printed `worktree=`
    from here on, `cd` into it — vs stop-and-checkout yourself, printing:

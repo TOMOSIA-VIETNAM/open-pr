@@ -303,14 +303,14 @@ cmd_context() {
 
 # -------------------------------------------------------------- remotes ----
 # The one reading of a git remote URL — repo-target, locate-repo and find_remote all use it:
-# http(s)://[user@]host[:port]/o/r · ssh|git://[user@]host[:port]/o/r · [user@]host:o/r (scp form).
+# http(s)://[user@]host[:port]/o/r · ssh|git+ssh|ssh+git|git://[user@]host[:port]/o/r · [user@]host:o/r (scp form).
 # Prints `<host> <path>`: an http(s) port stays on the host (the web host the API answers on), an
 # ssh one is dropped (another service on the same machine); path loses its outer slashes and .git.
 # Exit 2: another scheme; exit 1: no host at all, i.e. a local path.
 url_host_path() {
     case "$1" in
         https://*|http://*) hp=${1#*://}; auth=${hp%%/*}; path=${hp#*/}; host=${auth##*@} ;;
-        ssh://*|git://*) hp=${1#*://}; auth=${hp%%/*}; path=${hp#*/}; host=${auth##*@}; host=${host%%:*} ;;
+        ssh://*|git+ssh://*|ssh+git://*|git://*) hp=${1#*://}; auth=${hp%%/*}; path=${hp#*/}; host=${auth##*@}; host=${host%%:*} ;;
         *://*) return 2 ;;
         /*|.*|*\\*) return 1 ;;
         *:*) auth=${1%%:*}; path=${1#*:}; host=${auth##*@} ;;
@@ -331,7 +331,10 @@ remote_matches() {
     want=$(printf '%s' "$2" | tr 'A-Z' 'a-z' | sed -E 's~:443$~~'); want_h=${want%%:*}
     want_p=$(printf '%s' "$3" | tr 'A-Z' 'a-z')
     u=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
-    if hp=$(url_host_path "$u"); then
+    rc=0; hp=$(url_host_path "$u") || rc=$?
+    # another scheme (ftps://, rsync://…) is no local path: the mirror suffix below never applies
+    [ "$rc" -ne 2 ] || return 1
+    if [ "$rc" -eq 0 ]; then
         h=${hp%% *}
         [ "${hp#* }" = "$want_p" ] || return 1
         case "$u" in
@@ -344,7 +347,7 @@ remote_matches() {
         # a bare name only: the remote of a submodule comes from the PR's own .gitmodules
         printf '%s' "$h" | grep -Eqx '[a-z0-9][a-z0-9._-]*' || return 1
         command -v ssh >/dev/null 2>&1 || return 1
-        a=${1#ssh://}; a=${a%%[:/]*}; usr=""
+        a=${1#*://}; a=${a%%[:/]*}; usr=""
         case "$a" in *@*) usr=${a%%@*} ;; esac
         printf '%s' "$usr" | grep -Eqx '([A-Za-z0-9_][A-Za-z0-9._-]*)?' || return 1
         [ "$(ssh -G ${usr:+-l "$usr"} "$h" 2>/dev/null | sed -n 's/^hostname //p' | tr 'A-Z' 'a-z')" = "$want_h" ]
@@ -372,16 +375,17 @@ cmd_locate_repo() {
     parse_args "$@"
     OWNER=$(req owner); REPO=$(req repo); HOST=$(req host)
     if [ -n "$(remotes_matching . "$HOST" "$OWNER/$REPO")" ]; then printf '.\n'; return 0; fi
-    found=""
-    for g in $(find . -mindepth 2 -maxdepth 5 -name .git 2>/dev/null | grep -Ev '/(node_modules|notebooks/review|worktrees)/' || true); do
-        d=${g%/.git}
-        if [ -n "$(remotes_matching "$d" "$HOST" "$OWNER/$REPO")" ]; then found="$found$d\n"; fi
-    done
-    count=$(printf '%b' "$found" | grep -c . || true)
+    # one path per line, read whole: a checkout directory may hold spaces
+    found=$(find . -mindepth 2 -maxdepth 5 -name .git 2>/dev/null | grep -Ev '/(node_modules|notebooks/review|worktrees)/' \
+        | while IFS= read -r g; do
+            d=${g%/.git}
+            if [ -n "$(remotes_matching "$d" "$HOST" "$OWNER/$REPO")" ]; then printf '%s\n' "$d"; fi
+        done)
+    count=$(printf '%s' "$found" | grep -c . || true)
     case "$count" in
-        1) printf '%b' "$found" ;;
+        1) printf '%s\n' "$found" ;;
         0) die 5 "no directory here has a git remote matching $HOST $OWNER/$REPO" ;;
-        *) err "multiple candidates:"; printf '%b' "$found" >&2; exit 5 ;;
+        *) err "multiple candidates:"; printf '%s\n' "$found" >&2; exit 5 ;;
     esac
 }
 
@@ -1718,17 +1722,23 @@ cmd_commit_url() {
 # leaves `new=` empty. GitHub records each review's commit; elsewhere the overview's own anchor link
 # carries it (its compare form's right side, or a plain commit link).
 # Only the running account's own overviews count: a developer's self-review with this plugin is not
-# the review this one follows. An account the vendor cannot name (UNKNOWN) ⇒ no previous review.
+# the review this one follows. An account the vendor cannot name (UNKNOWN) ⇒ no previous review;
+# Bitbucket compares account ids, its nicknames are not unique. The newest own overview decides:
+# one whose anchor is gone prints an empty line, so no older overview stands in for it.
 prev_reviewed() {
     me=$(ctx_account 2>/dev/null || true)
     case "$me" in ""|UNKNOWN|null) return 0 ;; esac
+    if [ "$V" = bitbucket ]; then
+        me=$(bb_curl "https://api.bitbucket.org/2.0/user?fields=account_id" | jq -r '.account_id // empty' | tr -cd 'A-Za-z0-9:_-')
+        [ -n "$me" ] || return 0
+    fi
     case "$V" in
         github) gh api --paginate "repos/$OWNER/$REPO/pulls/$N/reviews" \
                     | jq -r --arg me "$me" "$JQ_MARKED$JQ_OVERVIEW"'.[] | select(.state != "PENDING" and .user.login == $me and (.body // "" | our_overview)) | .commit_id' ;;
         gitlab) gl_discussions_cached "$N" \
-                    | jq -r --arg me "$me" "$JQ_MARKED$JQ_OVERVIEW$JQ_ANCHOR_SHA"'.[] | .notes[0] | select(.position == null and .system != true and .author.username == $me and (.body // "" | our_overview)) | .body | anchor_sha' ;;
-        bitbucket) bb_paged "$BB_API/pullrequests/$N/comments?pagelen=100&fields=next,values.content.raw,values.user.nickname,values.inline,values.parent.id,values.deleted" \
-                    "$JQ_MARKED$JQ_OVERVIEW$JQ_ANCHOR_SHA"'.values[] | select(.deleted != true and .inline == null and .parent == null and .user.nickname == "'"$(printf '%s' "$me" | tr -cd 'A-Za-z0-9_.-')"'") | .content.raw // "" | select(our_overview) | anchor_sha' ;;
+                    | jq -r --arg me "$me" "$JQ_MARKED$JQ_OVERVIEW$JQ_ANCHOR_SHA"'.[] | .notes[0] | select(.position == null and .system != true and .author.username == $me and (.body // "" | our_overview)) | .body | (anchor_sha // "")' ;;
+        bitbucket) bb_paged "$BB_API/pullrequests/$N/comments?pagelen=100&fields=next,values.content.raw,values.user.account_id,values.inline,values.parent.id,values.deleted" \
+                    "$JQ_MARKED$JQ_OVERVIEW$JQ_ANCHOR_SHA"'.values[] | select(.deleted != true and .inline == null and .parent == null and .user.account_id == "'"$me"'") | .content.raw // "" | select(our_overview) | (anchor_sha // "")' ;;
     esac | tail -n 1
 }
 # The SHA an overview's anchor names — its first commit or compare link: B of a compare link
@@ -2073,7 +2083,7 @@ cmd_stacks() {
 # Empty when the vendor no longer knows it (a deleted fork).
 pr_head_repo() {
     case "$V" in
-        github) gh api "repos/$OWNER/$REPO/pulls/$N" \
+        github) gh api --hostname "$HOST" "repos/$OWNER/$REPO/pulls/$N" \
                     | jq -r --arg base "$OWNER/$REPO" 'if .head.repo.id != null and .head.repo.id == .base.repo.id then $base else .head.repo.full_name // "" end' ;;
         gitlab)
             src=$(gl_mr_cached "$N" | jq -r -n 'input | if (.source_project_id | type) != "number" or (.target_project_id | type) != "number" then error("no MR")

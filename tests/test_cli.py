@@ -493,6 +493,10 @@ def ssh_alias(tmp_path):
     ("git@gitlabXexample.co.jp:g/p.git", "gitlab.example.co.jp", False),
     ("git@gitlab.com:g/p.git", "gitlab.example.co.jp", False),
     ("-oProxyCommand=touch:g/p", "gitlab.example.co.jp", False),
+    ("git+ssh://git@gitlab.example.co.jp/g/p.git", "gitlab.example.co.jp", True),
+    ("ssh+git://git@gitlab.example.co.jp:2222/g/p.git", "gitlab.example.co.jp", True),
+    ("ftps://mirror.example/gitlab.example.co.jp/g/p.git", "gitlab.example.co.jp", False),
+    ("rsync://mirror.example/gitlab.example.co.jp/g/p", "gitlab.example.co.jp", False),
 ])
 def test_locate_repo_matches_every_remote_url_form(tmp_path, ssh_alias, url, host, hit):
     env, log = ssh_alias
@@ -525,6 +529,11 @@ def test_locate_repo_finds_a_child_repo_on_another_vendor_in_a_workspace(tmp_pat
     assert run(*args, cwd=ws, check=True).stdout == "./services/api-server\n"
     assert run("locate-repo", "--owner", "o", "--repo", "ws", "--host", "github.com",
                cwd=ws, check=True).stdout == ".\n"
+    spaced = ws / "Product API"
+    git("init", "-q", str(spaced))
+    git("-C", str(spaced), "remote", "add", "origin", "git@gitlab.example.co.jp:g/api.git")
+    assert run("locate-repo", "--owner", "g", "--repo", "api", "--host", "gitlab.example.co.jp",
+               cwd=ws, check=True).stdout == "./Product API\n", "a checkout path with a space is one path"
     dup = ws / "old" / "p-copy"
     git("init", "-q", str(dup))
     git("-C", str(dup), "remote", "add", "origin", "https://gitlab.example.co.jp/g/p.git")
@@ -737,6 +746,12 @@ def test_review_range_gitlab_reads_the_previous_overviews_anchor_on_its_own_host
     serve(shims, "glab", [("api user", me), ("discussions", [
         {"notes": [{"id": 1, "body": new, "position": None, "system": False, "author": me}]}])])
     assert review_range(shims, wt, c2, *gl)["since"] == c1
+    # the newest overview lost its anchor (edited): no older overview stands in for it
+    serve(shims, "glab", [("api user", me), ("discussions", [
+        {"notes": [{"id": 1, "body": old, "position": None, "system": False, "author": me}]},
+        {"notes": [{"id": 4, "body": "### 🤖【AI REVIEW】Overview\nedited\n\n<!-- bot-review -->",
+                    "position": None, "system": False, "author": me}]}])])
+    assert review_range(shims, wt, c2, *gl)["new"] == "", "an older overview's anchor was followed"
 
 
 def test_review_range_on_gitlab_without_a_host_fails_and_prints_no_range(shims, three_commits):
@@ -751,16 +766,19 @@ def test_review_range_bitbucket_links_its_compare_view(shims, three_commits):
     wt, (c0, c1, c2) = three_commits
     web = "https://bitbucket.org/w/r"
     body = f"**LGTM 🌟** (commit [{c1[:7]}]({web}/branches/compare/{c1}%0D{c0}#diff))\n\n[bot-review]: #"
-    serve(shims, "curl", [("2.0/user", {"nickname": "bot"}), ("comments", {"values": [
-        {"content": {"raw": body}, "user": {"nickname": "bot"}, "inline": None, "parent": None, "deleted": False}],
-        "next": None})])
-    r = run("review-range", "--vendor", "bitbucket", "--owner", "w", "--repo", "r", "--pr", "7", "--head-sha", c2[:12],
-            "--worktree", str(wt), "--base", "main",
-            env_extra={**env_for(shims), "BITBUCKET_EMAIL": "me@x", "BITBUCKET_API_TOKEN": "t"}, check=True)
-    got = dict(l.split("=", 1) for l in r.stdout.splitlines())
+    def bb(author_id):
+        serve(shims, "curl", [("2.0/user", {"nickname": "bot", "account_id": "id-me"}), ("comments", {"values": [
+            {"content": {"raw": body}, "user": {"nickname": "bot", "account_id": author_id}, "inline": None,
+             "parent": None, "deleted": False}], "next": None})])
+        r = run("review-range", "--vendor", "bitbucket", "--owner", "w", "--repo", "r", "--pr", "7",
+                "--head-sha", c2[:12], "--worktree", str(wt), "--base", "main",
+                env_extra={**env_for(shims), "BITBUCKET_EMAIL": "me@x", "BITBUCKET_API_TOKEN": "t"}, check=True)
+        return dict(l.split("=", 1) for l in r.stdout.splitlines())
+    got = bb("id-me")
     assert got["whole"] == f"[{c2[:7]}]({web}/branches/compare/{c2}%0D{c0}#diff)"
     assert got["new"] == f"[{c1[:7]}...{c2[:7]}]({web}/branches/compare/{c2}%0D{c1}#diff)", \
         "Bitbucket names the newer side first"
+    assert bb("id-other")["new"] == "", "Bitbucket nicknames are not unique: another account's review was followed"
 
 
 # --------------------------------------------------------- verify-line ----
@@ -2186,6 +2204,9 @@ def test_push_of_a_fork_pr_goes_to_the_forks_push_url(fixture_repo, shims, vendo
     before = tip(base)
     run(*args, env_extra=env_for(shims), check=True)
     assert (tip(fork), tip(base)) == (new, before), "the fix must land on the fork's branch alone"
+    if vendor == "github":
+        assert f"--hostname {host} repos/o/r/pulls/5" in shims["log"].read_text(), \
+            "the PR is read on the host the remote was matched for, not gh's default"
     gone_answer = {"github": {"head": {"repo": None}, "base": {"repo": {"id": 1}}},
                    "bitbucket": {"source": {"repository": None}, "destination": {"repository": {"uuid": "{1}"}}},
                    "gitlab": answer}[vendor]
