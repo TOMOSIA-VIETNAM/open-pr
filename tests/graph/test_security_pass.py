@@ -43,7 +43,7 @@ def test_the_subagent_gets_identifiers_never_the_reviews_findings():
     for field in ("target:", "worktree:", "base:", "head:", "max-patch-bytes:", "conventions:", "signals:"):
         assert field in handoff, field
     placeholders = set(re.findall(r"<([^<>]+)>", handoff))
-    assert not {p for p in placeholders if re.search(r"finding|title|body|diff|suspic|conclu", p, re.I)}, placeholders
+    assert not {p for p in placeholders if re.search(r"finding|title|body|(?<!large-)diff|suspic|conclu", p, re.I)}, placeholders
     assert re.search(r"FORBIDDEN in that prompt: a finding, a suspicion, a file to look at, any conclusion of yours, PR\s+text", launch)
     assert "in the background (not waited on)" in launch and "continue Step 7 without waiting" in launch
 
@@ -92,3 +92,25 @@ def test_without_a_subagent_the_pass_runs_after_the_review_on_raw_input():
     assert "fetch nothing\nagain" in seq, "the diff is already in context: a refetch is the stall rule's case"
     assert "FORBIDDEN: skipping a sink because your review already\nflagged or cleared it, or borrowing its reasoning" in seq
     assert "merge\nper `cases/security-launch.md` §Merge" in seq
+
+
+def test_merge_waits_for_the_pass_to_end_before_posting_without_it():
+    """The pass runs in the background; reaching Merge before it ends must not post without it —
+    only a pass that ENDED without a usable result is posted around."""
+    merge = section(text(LAUNCH), "Merge")
+    assert "Wait for the pass to end — its completion, never a guess that it is done." in merge
+    assert re.search(r"it ended with no usable result \(failed, cut off, off its shape\) ⇒ post without it", merge)
+
+
+def test_the_pass_leaves_unread_what_the_large_diff_guard_left_unread():
+    """A user who declined a peek at an oversized file declined it for the whole review."""
+    launch, pass_body = text(LAUNCH), text(PASS)
+    assert "unread: <every path the large-diff guard left unread by the user's choice, else none>" in launch
+    assert "An `unread` path is out of scope: FORBIDDEN `Read`ing it." in pass_body
+    assert "a path the large-diff guard left unread stays unread" in section(pass_body, "Sequential")
+
+
+def test_left_lines_come_from_the_base_side_of_the_patch():
+    ret = section(text(PASS), "Return")
+    assert re.search(r"A RIGHT `line` is read off `<worktree>/<path>`; a LEFT one \(a removed line\) is its base number from\s+"
+                     r"the hunk header in `## Patch` — never counted by hand\. Merge confirms both with `verify-line`\.", ret)

@@ -12,7 +12,8 @@ this file does not name.
 - `<op> context <target> --sections info` → title + description
 - `Read` each conventions file (missing ⇒ none)
 
-An `omitted` file ⇒ `Read` it at `<worktree>/<path>` around its signal lines. Signals say where to
+An `unread` path is out of scope: FORBIDDEN `Read`ing it. Any other `omitted` file ⇒ `Read` it at
+`<worktree>/<path>` around its signal lines. Signals say where to
 START; every changed file except a `skipped` one is in scope.
 
 ## Method
@@ -52,7 +53,8 @@ input (e.g. `pull_request_target` checking out the PR head, `${{ github.event.* 
 
 ## Return
 
-Every `line` in `path` and `chain` is read off `<worktree>/<path>`, never counted from the patch.
+A RIGHT `line` is read off `<worktree>/<path>`; a LEFT one (a removed line) is its base number from
+the hunk header in `## Patch` — never counted by hand. Merge confirms both with `verify-line`.
 Nothing but these blocks, 1 per finding; none ⇒ exactly `NO SECURITY FINDINGS`:
 
 ```
@@ -66,7 +68,8 @@ Nothing but these blocks, 1 per finding; none ⇒ exactly `NO SECURITY FINDINGS`
 ## Sequential — no subagent
 
 The Context diff, PR info and conventions are already in your context: use them, fetch nothing
-again (an "Oversized paths" file ⇒ `Read` it around its signal lines). Run §Method from the signals
+again: an "Oversized paths" file ⇒ `Read` it around its signal lines, but
+a path the large-diff guard left unread stays unread. Run §Method from the signals
 as if your own findings did not exist — FORBIDDEN: skipping a sink because your review already
 flagged or cleared it, or borrowing its reasoning; each finding stands on its own chain. Then merge
 per `cases/security-launch.md` §Merge.

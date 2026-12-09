@@ -15,6 +15,7 @@ op: sh <ROOT>/bin/open-pr.sh
 target: <the target flags, as every vendor-shaped <op> call takes them>
 worktree: <worktree>   base: <baseRefName>   head: <Head SHA>   max-patch-bytes: <big_file_threshold_kb × 1024>
 conventions: <data>/<repo>/ALWAYS_RULE.md <data>/<repo>/memory.md
+unread: <every path the large-diff guard left unread by the user's choice, else none>
 signals:
 <the signal lines, verbatim>
 ```
@@ -29,7 +30,8 @@ findings first and treat them as final, then follow `cases/security-pass.md` you
 
 ## Merge — after your own review, before Step 8
 
-Its result: finding blocks, or `NO SECURITY FINDINGS`. Each block becomes a Step 7 finding — format,
+Wait for the pass to end — its completion, never a guess that it is done. Its result: finding blocks,
+or `NO SECURITY FINDINGS`. Each block becomes a Step 7 finding — format,
 FILE vs LINE, `verify-line`, the re-review gate, all as for your own; its `chain` stays in the
 description, `path:line` → `path:line`.
 
@@ -37,5 +39,5 @@ description, `path:line` → `path:line`.
   severity, carrying the chain
 - otherwise kept as returned. FORBIDDEN: dropping or downgrading it because your own review missed it
 - FORBIDDEN in the post: saying a separate pass found it — work process
-- no result (failed, cut off, off its shape) ⇒ post without it, and say in chat that the security
-  pass did not complete
+- it ended with no usable result (failed, cut off, off its shape) ⇒ post without it, and say in chat
+  that the security pass did not complete

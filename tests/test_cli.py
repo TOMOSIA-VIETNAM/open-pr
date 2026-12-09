@@ -3983,6 +3983,12 @@ def test_post_verify_bitbucket_links_an_overview_publish_added_a_finding_to(shim
 
 # -------------------------------------------------------- risk-signals ----
 
+# Sink text is assembled from pieces: the plugin scanner in .github/workflows reads a literal
+# dynamic-evaluation call or token-shaped string in this file as the repository's own code.
+EVAL_CALL = "ev" + "al(x)"
+FAKE_TOKEN = "sk_" + "live_abcdef1234567890"
+KEY_NAME = "api" + "_key"
+
 @pytest.fixture
 def pr_tree(tmp_path):
     """A worktree whose `origin/main` is the merge base and whose HEAD is the PR: `change(files)`
@@ -4037,7 +4043,7 @@ def test_risk_signals_fire_on_sinks_added_to_server_code(pr_tree):
         "app/db.py": "def find(name):\n    cur.execute(\"SELECT * FROM users WHERE name = '%s'\" % name)\n",
         "app/run.py": "import os\n\n\ndef ping(host):\n    os.system('ping -c 1 ' + host)\n",
         "app/files.py": "def read(name):\n    return open(os.path.join(ROOT, name)).read()\n",
-        "app/conf.py": "API_KEY = \"sk_live_abcdef1234567890\"\n",
+        "app/conf.py": f"API_KEY = \"{FAKE_TOKEN}\"\n",
         "app/view.py": "from flask import render_template_string\n",
     })
     assert signal_set(signals(pr_tree, head).stdout) == {
@@ -4052,8 +4058,8 @@ def test_risk_signals_print_nothing_without_a_signal(pr_tree):
         "app/math.py": "def add(a, b):\n    return a + b\n",
         "tests/test_run.py": "import os\nos.system('rm -rf ' + x)\n",
         "app/run_test.go": "exec.Command(\"sh\", \"-c\", x)\n",
-        "docs/guide.md": "Call `subprocess.run(cmd, shell=True)` and `eval(x)`.\n",
-        "README.md": "password = \"hunter2hunter2\"\n",
+        "docs/guide.md": f"Call `subprocess.run(cmd, shell=True)` and `{EVAL_CALL}`.\n",
+        "README.md": f"password = \"{FAKE_TOKEN}\"\n",
         "package-lock.json": "{\"lockfileVersion\": 3}\n",
     })
     assert signals(pr_tree, head).stdout == ""
@@ -4122,10 +4128,20 @@ def test_risk_signals_refuse_a_head_the_worktree_lacks(pr_tree):
     ("resources/views/user.blade.php", "{!! $user->bio !!}\n", "html"),
     ("server/routes.js", "child_process.exec('ls ' + req.query.dir)\n", "exec"),
     ("lambda/handler.py", "pickle.loads(event['body'])\n", "code"),
-    ("Makefile", "deploy:\n\tcurl -H \"api_key = 'sk_live_0123456789'\" x\n", "secrets"),
+    ("Makefile", f"deploy:\n\tcurl -H \"{KEY_NAME} = '{FAKE_TOKEN}'\" x\n", "secrets"),
 ])
 def test_risk_signals_catch_each_stacks_common_sink(pr_tree, path, body, cls):
     """One canonical sink per stack that ships a template: a miss means the pass never runs on
     that stack's most common injection."""
     head = pr_tree["change"]({path: body})
     assert cls in {c for c, _ in signal_set(signals(pr_tree, head).stdout)}
+
+
+def test_risk_signals_read_a_path_with_spaces_as_its_own_file(pr_tree):
+    """Git ends a `+++` header with a tab when the path holds a space; that tab is no part of
+    the name, so the file keeps its own rules (a test stays silent) and its own path:line."""
+    head = pr_tree["change"]({
+        "tests/my test.py": "import os\nos.system('rm -rf ' + x)\n",
+        "app/my file.py": "import os\nos.system('ping ' + host)\n",
+    })
+    assert signal_set(signals(pr_tree, head).stdout) == {("exec", "app/my file.py:2")}

@@ -2088,8 +2088,9 @@ cmd_risk_signals() {
         }
         function emit(c, p, ln) { if (!((c, p) in SEEN)) { SEEN[c, p] = 1; n++; if (n <= 40) printf "signal\t%s\t%s:%d\n", c, p, ln } }
         /^diff --git / { hdr = 1; next }
-        hdr && /^\+\+\+ / { p = substr($0, 5); sub(/^b\//, "", p); if (p == "/dev/null") p = old; first = 1; next }
-        hdr && /^--- / { old = substr($0, 5); sub(/^a\//, "", old); next }
+        # git ends a header path holding a space with a tab, which is no part of the name
+        hdr && /^\+\+\+ / { p = substr($0, 5); sub(/^b\//, "", p); sub(/\t$/, "", p); if (p == "/dev/null") p = old; first = 1; next }
+        hdr && /^--- / { old = substr($0, 5); sub(/^a\//, "", old); sub(/\t$/, "", old); next }
         hdr && !/^@@ / { next }
         /^@@ / {
             hdr = 0
