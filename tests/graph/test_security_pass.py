@@ -52,7 +52,7 @@ def test_the_pass_reads_raw_input_only():
     raw = section(text(PASS), "Raw input")
     calls = re.findall(r"`(<op> [^`]+)`", raw)
     assert calls == [
-        "<op> risk-signals --worktree <worktree> --base <base> --head-sha <head> --patch --max-patch-bytes <M>",
+        "<op> risk-signals --worktree <worktree> --base <base> --head-sha <head> --patch --max-patch-bytes <M> --skip-list <worktree>/.review-skipped.md",
         "<op> context <target> --sections info",
     ]
     assert "finding" not in raw.lower()
@@ -103,14 +103,17 @@ def test_merge_waits_for_the_pass_to_end_before_posting_without_it():
 
 
 def test_the_pass_leaves_unread_what_the_large_diff_guard_left_unread():
-    """A user who declined a peek at an oversized file declined it for the whole review."""
-    launch, pass_body = text(LAUNCH), text(PASS)
-    assert "unread: <every path the large-diff guard left unread by the user's choice, else none>" in launch
-    assert "An `unread` path is out of scope: FORBIDDEN `Read`ing it." in pass_body
+    """A user who declined a peek at an oversized file declined it for the whole review: the
+    pass's patch call drops every path the review's skipped-files record lists, and the pass never
+    reads one."""
+    pass_body = text(PASS)
+    assert "--skip-list <worktree>/.review-skipped.md`" in section(pass_body, "Raw input")
+    assert "A path `skipped` as left unread by the review is out of scope: FORBIDDEN `Read`ing it." in pass_body
     assert "a path the large-diff guard left unread stays unread" in section(pass_body, "Sequential")
 
 
 def test_left_lines_come_from_the_base_side_of_the_patch():
+    """A hunk header names where the hunk starts on the base side, not each removed line."""
     ret = section(text(PASS), "Return")
-    assert re.search(r"A RIGHT `line` is read off `<worktree>/<path>`; a LEFT one \(a removed line\) is its base number from\s+"
-                     r"the hunk header in `## Patch` — never counted by hand\. Merge confirms both with `verify-line`\.", ret)
+    assert re.search(r"A LEFT one \(a removed line\) is counted in `## Patch`:\s+its hunk header's base start plus the "
+                     r"context and removed lines above it in that hunk\. Merge\s+confirms both with `verify-line`\.", ret)

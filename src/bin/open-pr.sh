@@ -2115,10 +2115,18 @@ cmd_risk_signals() {
         }
     ' "$TMPD/risk-diff"
     [ -n "$PATCH" ] || return 0
+    # The review's skipped-files record (`- <path> — <reason>` lines): a file it left unread stays
+    # out of the patch too. Each path is compared as a whole line, never interpreted.
+    : > "$TMPD/risk-unread"
+    SKIPF=$(arg skip_list)
+    if [ -n "$SKIPF" ] && [ -f "$SKIPF" ]; then
+        awk 'substr($0, 1, 2) == "- " { i = index($0, " — "); if (i > 3) print substr($0, 3, i - 3) }' "$SKIPF" > "$TMPD/risk-unread"
+    fi
     printf '## Patch\n'
     while IFS="$(printf '\t')" read -r p kind _; do
         [ -n "$p" ] || continue
         if [ "$kind" = skip ]; then printf 'skipped %s (test, doc or lockfile)\n' "$p"; continue; fi
+        if grep -Fxq -- "$p" "$TMPD/risk-unread"; then printf 'skipped %s (left unread by the review)\n' "$p"; continue; fi
         git -C "$W" -c core.quotePath=false diff --no-color --no-ext-diff "$MB" "$S" -- "$p" > "$TMPD/risk-one"
         sz=$(wc -c < "$TMPD/risk-one" | tr -d ' ')
         if [ "$sz" -gt "$MAXB" ]; then printf 'omitted %s (%s bytes)\n' "$p" "$sz"; else cat "$TMPD/risk-one"; fi
@@ -2420,10 +2428,10 @@ Diagnostic subcommands (cases/self-repair.md, commands/watch.md and commands/men
       runs before the jq gate; no option
 
 Case subcommands (rendered nowhere; the cases/ file or Step that calls one names the call there):
-  risk-signals --worktree W --base B --head-sha S [--patch --max-patch-bytes M]
+  risk-signals --worktree W --base B --head-sha S [--patch --max-patch-bytes M [--skip-list F]]
       `signal<TAB><class><TAB><path:line>` per security-relevant change merge-base..S (no common option), none ⇒ no
       output; `--patch` adds `## Patch`: each file's diff, `omitted`/`skipped` lines in place of one
-      over M bytes or a test/doc/lockfile
+      over M bytes, a test/doc/lockfile, or a path F (`- <path> — <reason>` lines) lists
   comment --payload F
       post each LINE comment visible at once, never into the posted review, one request each. Payload
       `{"commit_id","comments":[{"path","line","side","body"}]}`; each body ends with its own finding

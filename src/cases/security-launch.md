@@ -15,7 +15,6 @@ op: sh <ROOT>/bin/open-pr.sh
 target: <the target flags, as every vendor-shaped <op> call takes them>
 worktree: <worktree>   base: <baseRefName>   head: <Head SHA>   max-patch-bytes: <big_file_threshold_kb × 1024>
 conventions: <data>/<repo>/ALWAYS_RULE.md <data>/<repo>/memory.md
-unread: <every path the large-diff guard left unread by the user's choice, else none>
 signals:
 <the signal lines, verbatim>
 ```

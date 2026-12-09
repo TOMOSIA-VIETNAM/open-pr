@@ -4145,3 +4145,21 @@ def test_risk_signals_read_a_path_with_spaces_as_its_own_file(pr_tree):
         "app/my file.py": "import os\nos.system('ping ' + host)\n",
     })
     assert signal_set(signals(pr_tree, head).stdout) == {("exec", "app/my file.py:2")}
+
+
+def test_risk_signals_patch_leaves_out_what_the_review_left_unread(pr_tree, tmp_path):
+    """A file the user chose not to have read (listed in the review's skipped-files record) stays
+    out of the patch the security pass reads, however small its diff."""
+    head = pr_tree["change"]({"app/db.py": "cur.execute(q)\n", "data/seed dump.sql": "INSERT INTO t VALUES (1);\n"})
+    skipped = tmp_path / "skipped.md"
+    skipped.write_text("- data/seed dump.sql — strategy (a) + large size, user chose not to review — check it yourself\n")
+    out = signals(pr_tree, head, "--patch", "--max-patch-bytes", "4000", "--skip-list", str(skipped)).stdout
+    patch = out.split("## Patch\n")[1]
+    assert "skipped data/seed dump.sql (left unread by the review)" in patch
+    assert "INSERT INTO" not in patch and "+cur.execute(q)" in patch
+
+
+def test_risk_signals_patch_takes_a_missing_skip_list_as_empty(pr_tree, tmp_path):
+    head = pr_tree["change"]({"app/db.py": "cur.execute(q)\n"})
+    out = signals(pr_tree, head, "--patch", "--max-patch-bytes", "4000", "--skip-list", str(tmp_path / "none.md")).stdout
+    assert "+cur.execute(q)" in out

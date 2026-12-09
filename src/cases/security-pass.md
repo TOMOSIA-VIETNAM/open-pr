@@ -7,13 +7,13 @@ this file does not name.
 
 ## Raw input — 1 tool block
 
-- `<op> risk-signals --worktree <worktree> --base <base> --head-sha <head> --patch --max-patch-bytes <M>`
+- `<op> risk-signals --worktree <worktree> --base <base> --head-sha <head> --patch --max-patch-bytes <M> --skip-list <worktree>/.review-skipped.md`
   → the signals, then `## Patch`: the PR's diff
 - `<op> context <target> --sections info` → title + description
 - `Read` each conventions file (missing ⇒ none)
 
-An `unread` path is out of scope: FORBIDDEN `Read`ing it. Any other `omitted` file ⇒ `Read` it at
-`<worktree>/<path>` around its signal lines. Signals say where to
+A path `skipped` as left unread by the review is out of scope: FORBIDDEN `Read`ing it. An `omitted`
+file ⇒ `Read` it at `<worktree>/<path>` around its signal lines. Signals say where to
 START; every changed file except a `skipped` one is in scope.
 
 ## Method
@@ -53,8 +53,9 @@ input (e.g. `pull_request_target` checking out the PR head, `${{ github.event.* 
 
 ## Return
 
-A RIGHT `line` is read off `<worktree>/<path>`; a LEFT one (a removed line) is its base number from
-the hunk header in `## Patch` — never counted by hand. Merge confirms both with `verify-line`.
+A RIGHT `line` is read off `<worktree>/<path>`. A LEFT one (a removed line) is counted in `## Patch`:
+its hunk header's base start plus the context and removed lines above it in that hunk. Merge
+confirms both with `verify-line`.
 Nothing but these blocks, 1 per finding; none ⇒ exactly `NO SECURITY FINDINGS`:
 
 ```
