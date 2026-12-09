@@ -3979,3 +3979,187 @@ def test_post_verify_bitbucket_links_an_overview_publish_added_a_finding_to(shim
     r = run("post-verify", "--vendor", "bitbucket", "--owner", "o", "--repo", "r", "--pr", "5", "--marker", "[bot-finding]: #",
             "--payload", str(f), env_extra=env_for(shims), check=True)
     assert r.stdout.splitlines()[-1] == "url=https://bitbucket.org/o/r/pull-requests/5/_/diff#comment-42"
+
+
+# -------------------------------------------------------- risk-signals ----
+
+# Sink text is assembled from pieces: the plugin scanner in .github/workflows reads a literal
+# dynamic-evaluation call or token-shaped string in this file as the repository's own code.
+EVAL_CALL = "ev" + "al(x)"
+FAKE_TOKEN = "sk_" + "live_abcdef1234567890"
+KEY_NAME = "api" + "_key"
+
+@pytest.fixture
+def pr_tree(tmp_path):
+    """A worktree whose `origin/main` is the merge base and whose HEAD is the PR: `change(files)`
+    commits the PR (path → content, None deletes) and returns the head SHA."""
+    origin = tmp_path / "origin.git"
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    g = lambda *a, cwd=seed: subprocess.run(
+        ["git", *a], cwd=cwd, capture_output=True, text=True, check=True)
+    g("init", "-b", "main")
+    g("config", "user.email", "t@t")
+    g("config", "user.name", "t")
+    (seed / "app").mkdir()
+    (seed / "app" / "auth_guard.py").write_text("def allowed(user):\n    return user.is_admin\n")
+    (seed / "README.md").write_text("readme\n")
+    g("add", "-A")
+    g("commit", "-m", "base")
+    subprocess.run(["git", "clone", "--bare", str(seed), str(origin)], capture_output=True, check=True)
+    wt = tmp_path / "wt"
+    subprocess.run(["git", "clone", str(origin), str(wt)], capture_output=True, check=True)
+    w = lambda *a: g(*a, cwd=wt)
+    w("config", "user.email", "t@t")
+    w("config", "user.name", "t")
+    w("checkout", "-b", "pr")
+
+    def change(files):
+        for path, body in files.items():
+            p = wt / path
+            if body is None:
+                w("rm", "-q", path)
+                continue
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body)
+            w("add", path)
+        w("commit", "-m", "pr")
+        return w("rev-parse", "HEAD").stdout.strip()
+    return {"wt": wt, "change": change}
+
+
+def signals(pr_tree, head, *extra):
+    r = run("risk-signals", "--worktree", str(pr_tree["wt"]), "--base", "main", "--head-sha", head, *extra)
+    assert r.returncode == 0, r.stderr
+    return r
+
+
+def signal_set(out):
+    return {tuple(l.split("\t")[1:]) for l in out.splitlines() if l.startswith("signal\t")}
+
+
+def test_risk_signals_fire_on_sinks_added_to_server_code(pr_tree):
+    head = pr_tree["change"]({
+        "app/db.py": "def find(name):\n    cur.execute(\"SELECT * FROM users WHERE name = '%s'\" % name)\n",
+        "app/run.py": "import os\n\n\ndef ping(host):\n    os.system('ping -c 1 ' + host)\n",
+        "app/files.py": "def read(name):\n    return open(os.path.join(ROOT, name)).read()\n",
+        "app/conf.py": f"API_KEY = \"{FAKE_TOKEN}\"\n",
+        "app/view.py": "from flask import render_template_string\n",
+    })
+    assert signal_set(signals(pr_tree, head).stdout) == {
+        ("sql", "app/db.py:2"), ("exec", "app/run.py:5"), ("path", "app/files.py:2"),
+        ("secrets", "app/conf.py:1"), ("html", "app/view.py:1")}
+
+
+def test_risk_signals_print_nothing_without_a_signal(pr_tree):
+    """No signal ⇒ no output: the review then spends nothing on a security pass. A sink inside a
+    test, a doc or a lockfile is not shipped code, and plain code with no sink is not a signal."""
+    head = pr_tree["change"]({
+        "app/math.py": "def add(a, b):\n    return a + b\n",
+        "tests/test_run.py": "import os\nos.system('rm -rf ' + x)\n",
+        "app/run_test.go": "exec.Command(\"sh\", \"-c\", x)\n",
+        "docs/guide.md": f"Call `subprocess.run(cmd, shell=True)` and `{EVAL_CALL}`.\n",
+        "README.md": f"password = \"{FAKE_TOKEN}\"\n",
+        "package-lock.json": "{\"lockfileVersion\": 3}\n",
+    })
+    assert signals(pr_tree, head).stdout == ""
+
+
+def test_risk_signals_judge_client_and_shell_files_by_their_own_sinks(pr_tree):
+    """Browser code is a sink only through raw HTML, eval or an embedded secret — a fetch or a
+    missing auth check there is the server's concern. A shell script runs commands as its work."""
+    head = pr_tree["change"]({
+        "web/List.tsx": "export const L = () => { fetch('/api/users'); return <p>{currentUser.name}</p>; };\n",
+        "web/Raw.vue": "<template><div v-html=\"body\"></div></template>\n",
+        "bin/deploy.sh": "subprocess=1\nexec \"$@\"\n",
+    })
+    assert signal_set(signals(pr_tree, head).stdout) == {("html", "web/Raw.vue:1")}
+
+
+def test_risk_signals_flag_risky_paths_whatever_their_content(pr_tree):
+    """A dependency manifest, a CI workflow, a secret file or auth code is in scope as a whole —
+    deleting an auth guard included."""
+    head = pr_tree["change"]({
+        "package.json": "{\"dependencies\": {\"left-pad\": \"1.0.0\"}}\n",
+        ".github/workflows/ci.yml": "on: pull_request_target\n",
+        "config/.env.production": "X=1\n",
+        "app/auth_guard.py": None,
+    })
+    assert signal_set(signals(pr_tree, head).stdout) == {
+        ("deps", "package.json:1"), ("ci", ".github/workflows/ci.yml:1"),
+        ("secrets", "config/.env.production:1"), ("auth", "app/auth_guard.py:1")}
+
+
+def test_risk_signals_patch_lists_what_it_leaves_out(pr_tree):
+    head = pr_tree["change"]({
+        "app/db.py": "cur.execute(q)\n",
+        "app/big.py": "x = 1\n" * 200,
+        "tests/test_db.py": "cur.execute(q)\n",
+    })
+    out = signals(pr_tree, head, "--patch", "--max-patch-bytes", "400").stdout
+    head_part, patch = out.split("## Patch\n")
+    assert signal_set(head_part) == {("sql", "app/db.py:1")}
+    assert "+++ b/app/db.py" in patch and "+cur.execute(q)" in patch
+    assert re.search(r"^omitted app/big\.py \(\d+ bytes\)$", patch, re.M)
+    assert "skipped tests/test_db.py (test, doc or lockfile)" in patch
+    assert "+++ b/app/big.py" not in patch and "+++ b/tests/test_db.py" not in patch
+
+
+def test_risk_signals_patch_needs_a_byte_cap(pr_tree):
+    head = pr_tree["change"]({"app/db.py": "cur.execute(q)\n"})
+    r = run("risk-signals", "--worktree", str(pr_tree["wt"]), "--base", "main", "--head-sha", head, "--patch")
+    assert r.returncode == 1 and "--max-patch-bytes is required" in r.stderr
+
+
+def test_risk_signals_refuse_a_head_the_worktree_lacks(pr_tree):
+    pr_tree["change"]({"app/db.py": "cur.execute(q)\n"})
+    r = run("risk-signals", "--worktree", str(pr_tree["wt"]), "--base", "main", "--head-sha", "ab" * 20)
+    assert r.returncode == 1 and "does not hold the head commit" in r.stderr
+
+
+@pytest.mark.parametrize("path,body,cls", [
+    ("app/models/user.rb", "User.where(\"name = '#{params[:q]}'\")\n", "sql"),
+    ("app/controllers/pages_controller.rb", "render inline: params[:tpl]\n", "code"),
+    ("app/views/users/show.html.erb", "<%= raw @user.bio %>\n", "html"),
+    ("public/index.php", "<?php echo $_GET['q']; ?>\n", "html"),
+    ("public/page.php", "<?php include $_GET['p']; ?>\n", "code"),
+    ("wp-content/plugins/x/x.php", "$wpdb->query(\"DELETE FROM t WHERE id = $id\");\n", "sql"),
+    ("app/Http/Controllers/UserController.php", "DB::select(DB::raw(\"SELECT * FROM u WHERE n = '$n'\"));\n", "sql"),
+    ("resources/views/user.blade.php", "{!! $user->bio !!}\n", "html"),
+    ("server/routes.js", "child_process.exec('ls ' + req.query.dir)\n", "exec"),
+    ("lambda/handler.py", "pickle.loads(event['body'])\n", "code"),
+    ("Makefile", f"deploy:\n\tcurl -H \"{KEY_NAME} = '{FAKE_TOKEN}'\" x\n", "secrets"),
+])
+def test_risk_signals_catch_each_stacks_common_sink(pr_tree, path, body, cls):
+    """One canonical sink per stack that ships a template: a miss means the pass never runs on
+    that stack's most common injection."""
+    head = pr_tree["change"]({path: body})
+    assert cls in {c for c, _ in signal_set(signals(pr_tree, head).stdout)}
+
+
+def test_risk_signals_read_a_path_with_spaces_as_its_own_file(pr_tree):
+    """Git ends a `+++` header with a tab when the path holds a space; that tab is no part of
+    the name, so the file keeps its own rules (a test stays silent) and its own path:line."""
+    head = pr_tree["change"]({
+        "tests/my test.py": "import os\nos.system('rm -rf ' + x)\n",
+        "app/my file.py": "import os\nos.system('ping ' + host)\n",
+    })
+    assert signal_set(signals(pr_tree, head).stdout) == {("exec", "app/my file.py:2")}
+
+
+def test_risk_signals_patch_leaves_out_what_the_review_left_unread(pr_tree, tmp_path):
+    """A file the user chose not to have read (listed in the review's skipped-files record) stays
+    out of the patch the security pass reads, however small its diff."""
+    head = pr_tree["change"]({"app/db.py": "cur.execute(q)\n", "data/seed dump.sql": "INSERT INTO t VALUES (1);\n"})
+    skipped = tmp_path / "skipped.md"
+    skipped.write_text("- data/seed dump.sql — strategy (a) + large size, user chose not to review — check it yourself\n")
+    out = signals(pr_tree, head, "--patch", "--max-patch-bytes", "4000", "--skip-list", str(skipped)).stdout
+    patch = out.split("## Patch\n")[1]
+    assert "skipped data/seed dump.sql (left unread by the review)" in patch
+    assert "INSERT INTO" not in patch and "+cur.execute(q)" in patch
+
+
+def test_risk_signals_patch_takes_a_missing_skip_list_as_empty(pr_tree, tmp_path):
+    head = pr_tree["change"]({"app/db.py": "cur.execute(q)\n"})
+    out = signals(pr_tree, head, "--patch", "--max-patch-bytes", "4000", "--skip-list", str(tmp_path / "none.md")).stdout
+    assert "+cur.execute(q)" in out

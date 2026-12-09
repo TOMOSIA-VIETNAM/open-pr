@@ -11,6 +11,8 @@
     "review/pending-draft-github": 9892,
     "review/star-ask-github": 9741,
     "review/more-findings-github": 9982,
+    "review/security-signal-github": 10109,
+    "review/security-signal-sequential": 11142,
     "chat/reconfigure-review": 9151,
     "upgrade": 2432,
     "clean": 1652,
@@ -30,6 +32,6 @@
     "fix/multi-pr-submodule": 9586,
     "fix/first-run-gitlab": 8878
   },
-  "mean": 8585,
+  "mean": 8793,
   "_note": "Ceilings measured by scripts/token_report.py (cl100k proxy), +2% headroom. --update-budgets rewrites EVERY ceiling, RAISING any that was tightened by hand \u2014 lower them by hand when a change wins tokens back."
 }

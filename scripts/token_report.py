@@ -95,6 +95,8 @@ ROLES = {
     "case-memory-not-found": ["cases/memory-not-found.md"],
     "case-self-repair": ["cases/self-repair.md"],
     "case-no-grep": ["cases/no-grep.md"],
+    "case-security-launch": ["cases/security-launch.md"],
+    "case-security-pass": ["cases/security-pass.md"],
     "tpl-rails": ["templates/rails.md"],
     "tpl-vue": ["templates/vue.md"],
     "tpl-nodejs": ["templates/nodejs.md"],
@@ -157,6 +159,17 @@ SCENARIOS = {
     "review/more-findings-github": [
         "review-cmd", "guardrails", "cli", "locate-repo", "pr-target", "repo-settings", "stack", "gh-fetch",
         "gh-worktree", "gh-post", "case-more-findings", "criteria", "always-rule", "tpl-rails",
+    ],
+    # the diff carries a risk signal: the reviewing agent launches the security pass and merges it
+    "review/security-signal-github": [
+        "review-cmd", "guardrails", "cli", "locate-repo", "pr-target", "repo-settings", "stack", "gh-fetch",
+        "gh-worktree", "gh-post", "case-security-launch", "criteria", "always-rule", "tpl-rails",
+    ],
+    # the same where no subagent exists: the reviewing agent runs the pass itself, after its own review
+    "review/security-signal-sequential": [
+        "review-cmd", "guardrails", "cli", "locate-repo", "pr-target", "repo-settings", "stack", "gh-fetch",
+        "gh-worktree", "gh-post", "case-security-launch", "case-security-pass", "criteria", "always-rule",
+        "tpl-rails",
     ],
     "chat/reconfigure-review": [
         "review-cmd", "guardrails", "cli", "locate-repo", "pr-target", "repo-settings",
